@@ -4,12 +4,17 @@
 > driving belongs to Perotheia. **The runtime is Theia, not ROS 2.** Where this text says ROS 2 topic, message, node,
 > `colcon` or `nina_msgs`, read a Theia `.art` interface, message, node and workspace: TIPC + nanopb for messages, and
 > `ara::rds` (zero-copy, iceoryx) for bulk data such as images and grid layers. Those sections are not rewritten yet;
-> the content of the contracts stands. Nothing here is built. This copy is the one that is maintained.
+> the content of the contracts stands. This copy is the one that is maintained.
+>
+> **2026-11-12, step 1 on Theia (bond002):** §2 is now the `.art` that was built (header on TIPC, layers in one
+> `ara::rds` chunk), §2.6 the measured transport and its decision, §2.7 what Theia makes awkward. The package
+> runs a synthetic producer and a contract-checking consumer (`test/spr.robot`). The rest of the text is
+> unchanged and still reads ROS 2 where it says topic or `nina_msgs`.
 
 **Status: a proposal, drafted by pascal on the user's word (2026-11-12): "we need intermediate Structured
 Perception Representations. its perception output abstraction. from it data forks into 1) semantic map and
 2) dynamic trajectory planner ... nicely integrate it into carla stack and wc stack ... also as testable
-interface for perception that we dont need to drag rest of the stack". Nothing here is built. It is the one
+interface for perception that we dont need to drag rest of the stack". Step 1 is built on Theia (§2). It is the one
 interface shared by road/docs/CARLA-STACK.md (the driving stack) and metis-wheelchair docs/PERCEPTION.md (the
 chair's perception); where those two name perception's outputs, this document is the authority.**
 
@@ -52,19 +57,59 @@ a recorded file  ─┘                         └─> dynamic planner: terrain
 
 ## 2. The message
 
+**On Theia (built 2026-11-12, branch `day0`, `system/spr/package.art`).** A frame is TWO things tied by `seq`:
+a small HEADER, a nanopb message on TIPC (the `SprFrameFeed` sender/receiver interface), and its BULK, the
+grid layers, ONE `ara::rds` chunk in shared memory (iceoryx, zero copy) on the stream `/Spr_producer/grid`.
+The header announces the chunk; the chunk is also self-describing, so a recorder can store it alone. The
+`.art` as written (excerpt; enums: `SprSource`, `SprProfile`, `SprLayer`, `SprDtype`, `SprClass`):
+
+```scala
+message SprGridSpec {
+    float  resolution_m          // cell edge [m]
+    uint32 width                 // cells along x (forward)
+    uint32 height                // cells along y (left)
+    float  origin_x_m            // centre of cell (0,0) in base_link
+    float  origin_y_m
+}
+
+message SprLayerDesc {           // one layer present, and where its plane sits in the RDS chunk
+    SprLayer layer               // the §2.2 layer, by id (not by name)
+    SprDtype dtype               // U8 | I8 | I16
+    float    scale               // value = raw * scale + offset, in the layer's unit
+    float    offset
+    sint32   unknown             // the raw value that means "not seen"
+    uint32   offset_bytes        // from the start of the chunk, 64-byte aligned
+    uint32   size_bytes          // width * height * sizeof(dtype)
+}
+
+message SprFrameHeader {
+    uint32      version          // this document: 0
+    uint64      seq              // ties the header to its RDS chunk
+    uint64      stamp_ns         // CAPTURE time, CLOCK_REALTIME; frame is always base_link
+    uint64      pub_ns           // publish time (latency measurement only)
+    SprSource   source           // PERCEPTION | SIM_TRUTH | REPLAY
+    SprProfile  profile          // WC | ROAD (§2.1); an enum, not the string of the ROS draft
+    SprGridSpec grid
+    repeated SprLayerDesc layers [max_count:16]
+    uint32      chunk_bytes      // the RDS chunk's payload size
+    uint32      n_objects        // stub: objects (§2.3), movers (§2.4), ego (§2.5) and health
+    uint32      n_movers         //   are NOT carried yet
+}
+
+interface senderReceiver SprFrameFeed {
+    data SprFrameHeader header
+}
 ```
-# nina_msgs/msg/PerceptionFrame.msg
-std_msgs/Header header        # stamp = CAPTURE time of the frame (not publish time); frame_id = "base_link"
-uint16 version                # this document: 0
-uint8  source                 # 0 perception, 1 simulator truth, 2 replay
-string profile                # "wc" or "road" (§2.1)
-nina_msgs/GridSpec grid       # resolution [m], width, height [cells], origin of cell (0,0) in base_link
-nina_msgs/GridLayer[] layers  # §2.2; each: name, dtype, scale, offset, unknown value, data (row-major)
-nina_msgs/StaticObject[] objects   # §2.3
-nina_msgs/Mover[] movers           # §2.4
-nina_msgs/EgoTerrain ego           # §2.5
-nina_msgs/ProducerHealth health    # per sensor: frame age, dropped, soiling; share of unknown cells per sector
-```
+
+The chunk (`src/impl/spr_wire.hh`): a 64-byte `SprChunkHeader` (magic `SPR0`, version, seq, stamp, pub time,
+profile, grid, layer count, total bytes), a 16-byte entry per layer (layer, dtype, unknown, offset, size), padded to
+64 bytes, then the planes, each row-major (row = y index) at a 64-byte aligned offset. The consumer checks that
+the chunk's table and the header's agree, field by field.
+
+The ROS draft this replaces carried everything in one message (`std_msgs/Header`, `string profile`,
+`GridLayer[]` with the data inline, `objects`, `movers`, `ego`, `health`). Objects, movers, the ego's
+reading and producer health are left for the next step: each becomes a bounded `repeated` field of the header
+(they are small) or a message of its own on the same feed, keyed by the same `seq`.
 
 The grid is in `base_link` (x forward, y left, CARLA-STACK §3), levelled by gravity: the grid's plane is
 horizontal through the ground contact under `base_link`, so a slope shows in the elevation layer and not as a
@@ -116,11 +161,76 @@ What the vehicle feels, which is exact where the cameras are weakest: pitch and 
 and cross-slope under the wheels), their rates, and a vibration level (roughness under the wheels). The
 dynamic planner uses it to check the grid's `slope` at the origin and to adapt friction and speed limits.
 
-### 2.6 Size
+### 2.6 Size, transport and what was measured
 
-`wc`: 25,600 cells x about 10 bytes = 256 kB a frame, 3.8 MB/s at 15 Hz. `road`: 40,000 cells x about 12
-bytes = 480 kB, 9.6 MB/s at 20 Hz. On one host this is shared memory or an intra-process topic; between
-hosts the layers compress well (mostly unknown or flat).
+Chunk sizes (measured; planes padded to 64 bytes, a 128-byte table in front):
+
+| profile | layers | chunk | at 15 Hz | RouDi pool it lands in |
+|---|---|---|---|---|
+| `wc` | min: observed, class, step | 76,928 B | 1.2 MB/s | 128 KiB |
+| `wc` | all 11 of §2.2 | 307,456 B | 4.6 MB/s | 512 KiB |
+| `road` | min | 120,128 B | 1.8 MB/s | 128 KiB |
+| `road` | all 11 | 480,256 B | 7.2 MB/s | 512 KiB |
+
+An iceoryx sample must fit ONE mempool (no fragmentation; the largest pool is the ceiling) with the iceoryx chunk
+header on top, so the pools are sized a little above the payload: `deploy/iceoryx/roudi_config.toml` (128 KiB x 32,
+512 KiB x 32, plus 64 KiB x 64 for the per-layer trial). Per stream about 11 chunks are in flight (history 4, the
+reader's queue 4, the consumer's held chunks, one loan). A `road` frame with every layer is 94 % of a 512 KiB
+pool: one more int16 layer needs the next pool size.
+
+Measured on pascal (32 cores, one host, two processes, RouDi and the supervisor up; synthetic producer at
+15 Hz, a contract-checking consumer; latency = capture stamp to header and chunk both in hand, checked):
+
+| configuration | frames | lost | contract failures | p50 | p99 | max | contract check p50 |
+|---|---|---|---|---|---|---|---|
+| wc, min, one chunk (the 60 s probe) | 902 / 902 | 0 | 0 | 158 µs | 270 µs | 305 µs | 133 µs |
+| wc, all layers, one chunk (30 s) | 455 / 455 | 0 | 0 | 224 µs | 353 µs | 990 µs | 705 µs |
+| road, min, one chunk (30 s) | 456 / 456 | 0 | 0 | 154 µs | 895 µs | 3.2 ms | 210 µs |
+| road, all layers, one chunk (30 s) | 455 / 455 | 0 | 0 | 234 µs | 387 µs | 1.2 ms | 939 µs |
+| wc, min, a stream per layer (30 s) | 455 / 455 | 0 | 0 | 158 µs | 260 µs | 280 µs | 133 µs |
+| road, min, a stream per layer (30 s) | 455 / 455 | 0 | 0 | 173 µs | 288 µs | 326 µs | 206 µs |
+
+The latency is the TIPC header's (p50 about 120 µs): the producer publishes the chunk before it casts the header,
+so the chunk is already in the reader's queue when the header lands. Zero copy shows: four times the bytes
+(min to all layers) adds about 70 µs at p50, most of it the consumer's own per-cell check.
+
+**Decision: one chunk per frame with all its layers, tied to the header by `seq`.** A stream per layer bought
+nothing in latency and costs: every stream is declared statically in the `.art` (11 for the full set, on both
+the writer and the reader), N loans and N takes a frame, and an N+1-way pairing in every consumer. A consumer
+that wants a few layers (the planner's terrain) reads only those planes of the one chunk, which zero copy makes
+free. The header carries `seq` AND the stamp; the chunk repeats both, and the consumer refuses a pair that
+disagrees. A frame whose header or chunk does not show up within 1 s is counted lost.
+
+Between hosts (not tried): RDS is one host's shared memory. The header crosses hosts over TIPC as is; the
+chunk would need a bridge; the layers compress well (mostly unknown or flat).
+
+### 2.7 What Theia makes awkward (found building it)
+
+- **Enum value names are flat.** gen-proto scopes a value with its enum (`SprProfile_WC`), but the generated
+  codecs alias every value into the package's C++ namespace (`ara::spr::WC`), so a label used by two enums
+  clashed (`NONE`). Fixed in artheia 026cefc (a shared label gets `<Enum>_<VALUE>`); this spec keeps the labels
+  unique anyway (`LAYER_NONE`, `DTYPE_NONE`). `theia call` / `cast` take the proto label (`SprProfile_WC`).
+- **No string profile, no layer names.** A nanopb string is a fixed `char[]` that must be sized; the profile and
+  the layer are enums, and a layer's name lives in the code's table, not on the wire.
+- **Fixed counts.** `repeated` needs a `[max_count:N]` (nanopb array); `layers` is bounded at 16. Objects and
+  movers will need theirs (the header must stay under the pg broadcast's 8 KiB encode buffer).
+- **No unsigned 8/16-bit wire types.** proto has no `uint8`/`int16`: the header's numbers are 32-bit; the cells are
+  raw bytes in the chunk, typed by `dtype`. A grid layer can never be a nanopb `bytes` field: a 25,600-cell plane
+  is far beyond a TIPC message.
+- **RDS naming.** A stream is keyed on its WRITER. In a package lib the writer is keyed on its node TYPE
+  (`SprProducer` -> `/Spr_producer/grid`), not on the prototype a composition gives it, so a reader names it
+  `from=spr_producer.grid`, and two producers of this node in one system would share one stream (the producer
+  needs an instance parameter before a second one exists). A reader and a writer may not share a stream name in
+  one package (both emit `<name>_spec()`).
+- **The reader's chunk has no size.** `ara::rds` Take returns `Chunk.size = 0`: the size must travel in the payload
+  (it does, `total_bytes`). This cost the first day.
+- **The contract rule on unknown is too strict for `step` and `slope`.** §8 says "unknown values only where
+  `observed` says unseen or the confidence is zero", but only `class` and `elevation` have a confidence layer. A
+  real producer leaves `step` unknown on seen cells beyond its stereo range (§3), which this rule forbids. Either
+  `step` and `slope` get a confidence layer, or the rule exempts layers without one. The synthetic producer meets
+  the strict rule; the checker implements it as written (`src/impl/SprConsumer_handlers.cc`).
+- **A frame lost at startup.** The header is a pg broadcast: until the consumer has joined the group the producer
+  sends to nobody, so the first frame or two have no header. The probe measures after a counter reset.
 
 ## 3. Producers
 
@@ -241,8 +351,9 @@ is derived from it by a small node for Nav2's costmap.
 4. **Two profiles** double the test matrix; the alternative, one grid with a variable cell size, is worse.
 5. **Latency is visible here.** With IP cameras the capture stamp can be 100 to 300 ms old (PERCEPTION.md
    §10.1): consumers must predict from the stamp, and the fault filter's delay test exists for this.
-6. **Not decided:** whether the frame travels as one ROS message or as shared memory with a small header
-   message; who owns the class enum when the road and the chair need different classes (one enum with both).
+6. **Decided (2026-11-12, §2.6):** the frame travels as one RDS chunk with a small TIPC header, tied by `seq`.
+   **Not decided:** who owns the class enum when the road and the chair need different classes (one enum with
+   both: `SprClass` in `package.art` is the union as listed in §2.2).
 
 ## 11. What was read (2026-11-12)
 
