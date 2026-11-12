@@ -92,9 +92,30 @@ message SprFrameHeader {
     SprGridSpec grid
     repeated SprLayerDesc layers [max_count:16]
     uint32      chunk_bytes      // the RDS chunk's payload size
-    uint32      n_objects        // stub: objects (§2.3), movers (§2.4), ego (§2.5) and health
-    uint32      n_movers         //   are NOT carried yet
+    uint32      n_objects        // = objects_count
+    uint32      n_movers         // = movers_count
+    repeated SprMover  movers  [max_count:32]   // §2.4 (step 4)
+    repeated SprObject objects [max_count:32]   // §2.3 (step 4)
+    uint64      capture_wall_ns  // the capture in CLOCK_REALTIME when the source knows it, else 0
 }
+
+message SprMover {               // §2.4, base_link of the ego AT THE CAPTURE (the rear axle at ground)
+    uint32 id; SprClass cls      // PERSON | VEHICLE | MOBILITY
+    float x; float y; float z    // the box centre at its ground contact
+    float yaw; float vx; float vy; float yaw_rate   // yaw + left; velocity = the mover's own, in these axes
+    float half_x; float half_y; float half_z
+    float var_x; float var_y; float var_yaw          // the 3x3's diagonal; 0 from truth
+}
+
+message SprObject {              // §2.3: an oriented box on the ground, base_link
+    uint32 id; uint32 track_hint; SprClass cls; uint32 class_conf
+    float x; float y; float yaw; float half_x; float half_y; float height
+    uint32 exist_conf; SprObjectSource source       // GROUND_CONTACT | TWO_VIEW | HULL | TRUTH
+}
+
+// A truth source's movers of one capture: carla_ws publishes one per server frame (bond003).
+message SprMoverSet { uint64 frame; uint64 stamp_ns; uint64 wall_ns; repeated SprMover movers [max_count:48] }
+interface senderReceiver SprMoverFeed { data SprMoverSet set }
 
 interface senderReceiver SprFrameFeed {
     data SprFrameHeader header
@@ -107,9 +128,11 @@ profile, grid, layer count, total bytes), a 16-byte entry per layer (layer, dtyp
 the chunk's table and the header's agree, field by field.
 
 The ROS draft this replaces carried everything in one message (`std_msgs/Header`, `string profile`,
-`GridLayer[]` with the data inline, `objects`, `movers`, `ego`, `health`). Objects, movers, the ego's
-reading and producer health are left for the next step: each becomes a bounded `repeated` field of the header
-(they are small) or a message of its own on the same feed, keyed by the same `seq`.
+`GridLayer[]` with the data inline, `objects`, `movers`, `ego`, `health`). Since step 4 the movers and the static
+objects are bounded `repeated` fields of the header: they are small (32 + 32 fit the 8 KiB pg broadcast with room).
+They were added as new fields, so old decoders skip them. The ego's reading (§2.5) and producer health are not
+carried yet. The movers' source contract is spr's own (`SprMoverSet`): the CARLA workspace imports the spr package
+and publishes it, so perception's types are not borrowed from a simulator workspace.
 
 The grid is in `base_link` (x forward, y left, CARLA-STACK §3), levelled by gravity: the grid's plane is
 horizontal through the ground contact under `base_link`, so a slope shows in the elevation layer and not as a
