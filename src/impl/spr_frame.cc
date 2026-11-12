@@ -79,6 +79,8 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
     const uint32_t cells = v.cells();
     for (uint32_t id = 2; id <= 11; ++id) {
         if (!v.has(id)) continue;
+        // a confidence layer's 0 IS its statement ("no confidence"), on any cell
+        const bool is_conf = id == 3 || id == 6;
         const uint32_t cid = conf_layer_of(id);
         const uint8_t* conf = cid && v.has(cid) ? v.plane[cid] : nullptr;
         for (uint32_t i = 0; i < cells; ++i) {
@@ -87,7 +89,7 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
             if (unseen && !unk)
                 return "layer " + std::to_string(id) + " has a value on unseen cell " +
                        std::to_string(i);
-            if (!unseen && unk && !(conf && conf[i] == 0))
+            if (!unseen && unk && !is_conf && !(conf && conf[i] == 0))
                 return "layer " + std::to_string(id) + " unknown on seen cell " +
                        std::to_string(i) + " without zero confidence";
         }

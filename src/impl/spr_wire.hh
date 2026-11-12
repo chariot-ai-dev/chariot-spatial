@@ -108,11 +108,14 @@ inline const LayerDef* layer_def(uint32_t layer) {
 
 // The confidence layer that may excuse an unknown value on a seen cell
 // (SPR.md §8: "unknown values only where observed says unseen or the
-// confidence is zero"). 0 = the layer has no confidence layer.
+// confidence is zero"). 0 = the layer has no confidence layer. slope_x/y and
+// step are DERIVED from the elevation, so they carry elevation_conf (proposed
+// 2026-11-12, SPR.md §8): unknown where the elevation's confidence is 0.
 inline uint32_t conf_layer_of(uint32_t layer) {
     switch (layer) {
         case 2: return 3;   // class      <- class_conf
         case 5: return 6;   // elevation  <- elevation_conf
+        case 7: case 8: case 9: return 6;   // slope_x, slope_y, step <- elevation_conf
         default: return 0;
     }
 }
