@@ -73,6 +73,24 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
     for (uint32_t req : required)
         if (!v.has(req)) return "required layer " + std::to_string(req) + " absent";
     if (!v.has(1)) return "no observed layer";
+    // movers and objects (SPR.md 2.3, 2.4): counted, finite, real boxes, classes that move
+    if (h.n_movers != h.movers_count || h.n_objects != h.objects_count) return "n_movers/n_objects != the lists";
+    for (pb_size_t i = 0; i < h.movers_count; ++i) {
+        const auto& m = h.movers[i];
+        if (!std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(m.yaw) || !std::isfinite(m.vx) ||
+            !std::isfinite(m.vy) || !(m.half_x > 0) || !(m.half_y > 0) || !(m.half_z > 0) || m.var_x < 0 ||
+            m.var_y < 0 || m.var_yaw < 0)
+            return "mover " + std::to_string(m.id) + " not a finite box with variances >= 0";
+        if (m.cls != system_spr_SprClass_SprClass_PERSON && m.cls != system_spr_SprClass_SprClass_VEHICLE &&
+            m.cls != system_spr_SprClass_SprClass_MOBILITY)
+            return "mover " + std::to_string(m.id) + " of class " + std::to_string(m.cls);
+    }
+    for (pb_size_t i = 0; i < h.objects_count; ++i) {
+        const auto& o = h.objects[i];
+        if (!std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.yaw) || !(o.half_x > 0) ||
+            !(o.half_y > 0) || o.height < 0 || o.class_conf > 255 || o.exist_conf > 255)
+            return "object " + std::to_string(o.id) + " not a finite box";
+    }
     // unknown: an unseen cell (observed == 255) carries every layer's unknown;
     // a seen cell carries unknown only where its confidence is 0 (SPR.md §8)
     const uint8_t* obs = v.plane[1];
