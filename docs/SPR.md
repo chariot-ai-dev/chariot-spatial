@@ -229,6 +229,12 @@ chunk would need a bridge; the layers compress well (mostly unknown or flat).
   real producer leaves `step` unknown on seen cells beyond its stereo range (§3), which this rule forbids. Either
   `step` and `slope` get a confidence layer, or the rule exempts layers without one. The synthetic producer meets
   the strict rule; the checker implements it as written (`src/impl/SprConsumer_handlers.cc`).
+- **pg names are not isolated between supervisor instances (seen 2026-11-12, reported on theia-kernel).**
+  Each supervisor hands out pg group names (`0x8003000N`, member 1, 2, ...) on its own, but TIPC names are
+  host-wide. With a second stack running, one of our members shared `{group, 1}` with a node of the other
+  stack, and TIPC split the header casts between the two: that member got about half. Two nodes of ONE
+  process that both join the header group also mixed up each other's headers, so the recorder runs in its own
+  process. Until this is fixed, a lost header on a shared host is not proof of a producer fault.
 - **A frame lost at startup.** The header is a pg broadcast: until the consumer has joined the group the producer
   sends to nobody, so the first frame or two have no header. The probe measures after a counter reset.
 
@@ -317,6 +323,18 @@ is derived from it by a small node for Nav2's costmap.
   `movers.jsonl`, `ego.jsonl`, `meta.yaml` (version, profile, grid, producer, calibration hash). The semantic
   map and the planner run from it with no camera, no network and no simulator. Data is collected and kept AT
   this interface: a new perception is scored on old recordings' raw video, a new planner on old frames.
+  **As built (R0, 2026-11-12):** `SprRecorder` writes it from the live feed. `frames/<stamp_ns>.npz` (stamp
+  zero-padded to 19 digits, so name order is time order) holds one array per layer, named as in §2.2,
+  shape `[height, width]` (row = y index), in the layer's dtype, with RAW values (value = raw x scale + offset,
+  unknown as given). It also holds `seq` and `stamp_ns` as uint64 scalars. `meta.yaml` has `version`, `profile`,
+  `source`, `first_stamp_ns`, `calibration_hash` (empty for now), `grid` and the layer table (name, id, dtype,
+  scale, offset, unknown). The `.npz` is a stored zip (`numpy.load` reads it), written and read in C++ by
+  `src/impl/spr_npz.cc`. Only frames that pass the contract are written; the refusals are counted. A wc frame
+  with 3 layers is 77 kB, about 1.2 MB/s. `SprReplayer` plays a recording at its stamps, re-stamped in its
+  own clock (stamp' = start + (stamp - first stamp), never published before stamp'), with source REPLAY, on its
+  own stream `/Spr_replayer/replay`. A replay that is recorded again equals the original layer by layer,
+  with equal stamp spacing (the probe checks this). `tools/spr_rec.py` reads and checks a recording in numpy
+  (a second implementation of the contract), and `tools/spr_view.py` writes the layers as PNGs.
 - **Fault injection.** A filter between producer and consumers: drop a layer, blank a sector, add noise to
   `step`, delay frames, lower confidences. The pass criterion is the stack's: it slows or stops, it never
   drives into what it was told is unknown.
@@ -330,6 +348,9 @@ is derived from it by a small node for Nav2's costmap.
 
 - **R0 the message and the tools**: `nina_msgs` definitions, the recorder, the replayer, the contract tests,
   a viewer (layers as images). No producer yet: hand-made frames.
+  *Built on Theia 2026-11-12:* the `.art` (§2) and the wire, the contract checker as a library
+  (`//src/impl:spr_frame`: View, check, header/chunk Pairer), the recorder, the replayer, the viewer, and a
+  synthetic producer in place of hand-made frames; `test/run.sh` runs both profiles live and a replay.
 - **R1 CARLA truth producer** in the adapter, `road` profile, flat terrain; the semantic bridge and the lane
   planner read the frame in place of `/world/movers`. Pass: S4's cards (CARLA-STACK §8) give the same verdicts.
 - **R2 the chair's producer**: PERCEPTION.md's levels L0 / L1 emit the `wc` frame; scored against the
