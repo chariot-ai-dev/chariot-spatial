@@ -224,19 +224,22 @@ chunk would need a bridge; the layers compress well (mostly unknown or flat).
   one package (both emit `<name>_spec()`).
 - **The reader's chunk has no size.** `ara::rds` Take returns `Chunk.size = 0`: the size must travel in the payload
   (it does, `total_bytes`). This cost the first day.
-- **The contract rule on unknown is too strict for `step` and `slope`.** §8 says "unknown values only where
-  `observed` says unseen or the confidence is zero", but only `class` and `elevation` have a confidence layer. A
-  real producer leaves `step` unknown on seen cells beyond its stereo range (§3), which this rule forbids. Either
-  `step` and `slope` get a confidence layer, or the rule exempts layers without one. The synthetic producer meets
-  the strict rule; the checker implements it as written (`src/impl/SprConsumer_handlers.cc`).
+- **The contract rule on unknown, as built (proposed 2026-11-12, R1).** §8 says "unknown values only where
+  `observed` says unseen or the confidence is zero", but only `class` and `elevation` have a confidence layer.
+  A real producer leaves `step` unknown on seen cells (beyond stereo range, §3; or, from truth, a cell seen only
+  through a car's side). The checker now reads it so: `slope_x`, `slope_y` and `step` are DERIVED from
+  `elevation` and carry `elevation_conf` (unknown where it is 0); a confidence layer's own 0 means "no
+  confidence" and is never "unknown"; an unseen cell carries every layer's unknown. CARLA truth meets it on every
+  frame. (`src/impl/spr_wire.hh` `conf_layer_of`, `spr_frame.cc`, `tools/spr_rec.py`.)
 - **pg names are not isolated between supervisor instances (seen 2026-11-12, reported on theia-kernel).**
   Each supervisor hands out pg group names (`0x8003000N`, member 1, 2, ...) on its own, but TIPC names are
   host-wide. With a second stack running, one of our members shared `{group, 1}` with a node of the other
   stack, and TIPC split the header casts between the two: that member got about half. Two nodes of ONE
   process that both join the header group also mixed up each other's headers, so the recorder runs in its own
-  process. Until this is fixed, a lost header on a shared host is not proof of a producer fault.
-- **A frame lost at startup.** The header is a pg broadcast: until the consumer has joined the group the producer
-  sends to nobody, so the first frame or two have no header. The probe measures after a counter reset.
+  process. Fixed in theia 874d6e5 (per-stack group types); with another stack up every count is full.
+- **A frame lost at startup, fixed.** The header is a pg broadcast: until a receiver has joined, the producer
+  sends to nobody. Every producer (synthetic, replayer, truth) now holds its first frame until `min_members`
+  receivers have joined the header feed (10 s at most); the probe's recorder no longer misses frame 1.
 
 ## 3. Producers
 
@@ -248,6 +251,36 @@ chunk would need a bridge; the layers compress well (mostly unknown or flat).
 
 For CARLA most terrain layers are placeholders (flat, paved) until the cases that need them are driven:
 ramps, kerbs, a stop on the shoulder. Which CARLA towns have usable kerb and slope geometry is not checked.
+
+**The CARLA truth producer as built (R1, 2026-11-12/13, `SprTruth`, `src/impl/spr_truth.cc`).**
+- **Inputs.** It reads carla_ws's rig on the host RouDi (bond003): the 4 depth cameras `/Ego/dep_*` (float32
+  planar metres) and the 4 semantic cameras `/Ego/sem_*` (CARLA 0.9.15 tags), joined by CARLA frame. The poses
+  are `config/rig.yaml` via carla_ws's `tools/rig_config.py`, so the rig has one source.
+- **Rendering.** Every pixel is lifted into `base_link`. The ego's own body is ignored. A cell is `observed`
+  when a pixel landed in it this frame, so range and occlusion are the cameras' own. The layers:
+  - `class`: the tags by priority over the support (road, road line, sidewalk, terrain → floor; building, wall,
+    fence, guard rail → wall; poles, signs, static → other obstacle; cars → vehicle; pedestrians → person).
+    A floor cell at a 6 to 35 cm step becomes `kerb`.
+  - `elevation`: the lowest ground point in the cell. A cell seen without ground borrows its neighbours'
+    elevation at confidence 64.
+  - `slope` and `step`: from the neighbours' elevation.
+  - `height_band`: from the cell's points over the support.
+- **Wire.** A road frame has 9 layers, 400,256 B. Stamp = the cameras' sim time; source SIM_TRUTH. Movers: none
+  yet (`n_movers` 0). The truth producer does not hold the simulation.
+- **Town01, real time** (CARLA asynchronous, own clock; ego at 3 m/s; 6 parked cars). Depth and semantic ran at
+  5.00 Hz (RGB at 17 Hz, the server's frame rate with 12 sensors):
+  - **375 of 375** camera sets were rendered, paired and checked. The contract held on every frame. A recording
+    of 375 frames was made and replays (bit for bit; no longer a pass criterion).
+  - Render: p50 9.6 ms, p99 16.6 ms.
+  - First camera chunk to published frame: p50 53 ms, p99 83 ms. Most of that is the spread of a frame's 8
+    chunks arriving from the server: p50 43 ms, p99 69 ms. Publish to checked at the consumer: p50 116 µs.
+  - The ground measured at z = +0.049 m: the model3's actor origin is ~5 cm below the road.
+- **Coverage per frame (0.40 m cells), seen:** 86 % within 10 m, 59 % at 10–20 m, 22 % at 20–30 m, 9 % at
+  30–40 m. At range the cameras' rows land sparser than a cell, so the far grid is a lattice of seen and unseen
+  cells: that is what an observer of this rig sees, and it is what the truth should say.
+- **Not measured: latency from CAPTURE.** The chunks carry sim time. carla_ws's EgoState now has a wall stamp,
+  but the camera chunks do not.
+
 
 ## 4. How a consumer must read it
 
@@ -353,6 +386,8 @@ is derived from it by a small node for Nav2's costmap.
   synthetic producer in place of hand-made frames; `test/run.sh` runs both profiles live and a replay.
 - **R1 CARLA truth producer** in the adapter, `road` profile, flat terrain; the semantic bridge and the lane
   planner read the frame in place of `/world/movers`. Pass: S4's cards (CARLA-STACK §8) give the same verdicts.
+  *Built on Theia 2026-11-13:* the truth renderer from carla_ws's camera rig (§3), road profile, real terrain from
+  depth (kerbs from the step), Town01 in real time at the depth cameras' 5 Hz; movers still a stub.
 - **R2 the chair's producer**: PERCEPTION.md's levels L0 / L1 emit the `wc` frame; scored against the
   renderer in simulation and the rig on recordings.
 - **R3 terrain**: `step`, `slope`, `elevation` from the front pair; the planner's terrain variant on recorded
