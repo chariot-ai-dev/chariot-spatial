@@ -173,6 +173,25 @@ the real association), the class distribution over the enum (uint8 per class), a
 `base_link`, an existence confidence, and how the box was obtained (ground contact / two-view / hull over
 frames / truth), because the consumer weighs them differently. This is PERCEPTION.md §3a's output.
 
+### 2.3b Boundaries (PROPOSAL, step 6; not on the wire yet)
+
+Since step 5 a boundary (a hedge row, a fence, a wall, a guard rail: a group of obstacle cells >= 6 m long and
+<= 2 m wide on average) is never a static object; it stays grid cells. A planner that does not read the grid
+still wants it, and a box cannot hold a bending line. Proposal, for bond004 to accept or refuse:
+- **Message** `SprBoundary { uint16 id; SprClass cls; uint8 conf; int16 height_cm; float half_width;
+  uint8 n; int16 xy_cm[2 * 16] }`: a polyline of at most 16 vertices in `base_link` (cm, +-327 m), the boundary's
+  centre line, with its half width and its top over the support. 4 B per vertex: at most ~75 B a boundary.
+- **Header** `SprFrameHeader.boundaries[16]`, nearest first: at most ~1.2 KB more in the 8 KiB broadcast (movers 32
+  and objects 32 take ~3 KB today). New fields only, so old decoders skip them.
+- **Built from** the boundary groups `find_objects` already sets aside: the cells ordered along the group (its
+  least-area heading; a bend split where the order folds back), simplified by Douglas-Peucker at 0.2 m (half a
+  cell), cut into chains of <= 16 vertices. Half width = the group's area / its length. Structures (> 30 m^2) are
+  not boundaries: they stay cells.
+- **Bar** (as for objects): every polyline within 0.5 m of a CARLA level box of a boundary label (Fences, Walls,
+  GuardRail, Buildings, Vegetation rows), none over free floor, on the Town01 lap.
+- **Open:** is a one-sided line (which side is free) worth one bit? Range limit (20 m like objects, or the grid's
+  40 m)? bond004 says whether it wants this at all.
+
 ### 2.4 Movers
 
 Per mover: class, pose and velocity in `base_link` with a 3 x 3 covariance of position and heading, the
