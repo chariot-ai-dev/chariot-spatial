@@ -192,6 +192,107 @@ still wants it, and a box cannot hold a bending line. Proposal, for bond004 to a
 - **Open:** is a one-sided line (which side is free) worth one bit? Range limit (20 m like objects, or the grid's
   40 m)? bond004 says whether it wants this at all.
 
+### 2.3c Lanes: lane ground truth (PROPOSAL, step 6; the stand-in for camera lane perception)
+
+While perception is stubbed by CARLA's ground truth, SprTruth (or a sibling, `SprLaneTruth`) publishes the lanes
+around the ego, as camera lane perception will later. **The message is source-independent.** The source (the
+waypoint API, an `.xodr` precompute, or RoadLine pixels) waits for pascal's research brief. bond001 adds it to
+contracts verbatim.
+
+**Transport.** Its own TIPC message, `SprLaneSet`, on its own pg feed (`SprLaneFeed`), one per SPR frame. It carries
+the frame's `seq`, `stamp_ns` and `capture_wall_ns`, so a consumer pairs it with the header as it pairs the chunk.
+It is not inside `SprFrameHeader`: lanes are ~4 KB, the header already ~3 KB, and a lane consumer (the planner) need
+not decode the grid. Lanes can also run at their own rate (a map-based source can publish every server frame).
+
+**Frame.** `base_link` of the frame's stamp (x forward, y left, the rear axle on the ground; the contracts header's
+convention), as SPR's movers and objects. Points are in centimetres, `sint32` (zigzag: ~2 B each on the wire),
+range ±327 m, more than the window. **Window:** 60 m ahead, 20 m behind (along the lanes), every lane that touches
+it.
+
+**Geometry** is `SprPolyline`: at most 32 vertices, simplified to 0.1 m (Douglas-Peucker). A straight 80 m lane
+takes 2 vertices; a junction arc takes 8–12.
+
+```
+enum SprLaneMarking { LM_UNKNOWN = 0  LM_NONE = 1  LM_SOLID = 2  LM_BROKEN = 3  LM_SOLID_SOLID = 4
+                      LM_SOLID_BROKEN = 5  LM_BROKEN_SOLID = 6  LM_BROKEN_BROKEN = 7  LM_BOTTS_DOTS = 8
+                      LM_GRASS = 9  LM_CURB = 10  LM_OTHER = 11 }          // OpenDRIVE roadMark types; left-right order
+enum SprLaneColor   { LC_UNKNOWN = 0  LC_WHITE = 1  LC_YELLOW = 2  LC_BLUE = 3  LC_GREEN = 4  LC_RED = 5  LC_OTHER = 6 }
+enum SprLaneKind    { LK_DRIVING = 0  LK_SHOULDER = 1  LK_PARKING = 2  LK_BIKING = 3  LK_SIDEWALK = 4  LK_OTHER = 5 }
+enum SprStopKind    { SK_UNKNOWN = 0  SK_STOP_SIGN = 1  SK_TRAFFIC_LIGHT = 2  SK_YIELD = 3 }
+
+message SprPolyline {
+    repeated sint32 xy_cm [max_count:64]   // x0, y0, x1, y1, ... base_link cm; ordered ALONG the lane's direction
+}
+message SprLaneBoundary {
+    uint32         id                   // frame-local; equal ids across frames = the same boundary (source keys)
+    SprLaneMarking marking
+    SprLaneColor   color
+    uint32         conf                 // 0..255 (truth: 255)
+    SprPolyline    line
+}
+message SprLane {
+    uint32      id                      // frame-local, stable across frames while in view (from road/section/lane)
+    SprLaneKind kind
+    sint32      direction               // +1: traffic along the ego's heading, -1: against
+    uint32      left_boundary           // ids in this set's boundaries (0: none); left/right in the lane's own direction
+    uint32      right_boundary
+    uint32      left_lane               // the neighbours (0: none); same or opposite direction, see their `direction`
+    uint32      right_lane
+    repeated uint32 successors   [max_count:4]   // lanes that continue it (junction branches)
+    repeated uint32 predecessors [max_count:4]
+    bool        in_junction
+    uint32      junction_id             // 0: not in a junction
+    float       width_m                 // at the point nearest the ego
+    float       speed_limit_mps         // 0: unknown
+    uint32      conf
+    SprPolyline centre                  // the centre line, along `direction`
+    uint64      source_key              // the source's own id (CARLA: road_id << 32 | section << 16 | lane_id&0xffff)
+}
+message SprStopLine {
+    uint32      id
+    uint32      lane                    // the lane it stops
+    SprStopKind kind
+    uint32      signal_id               // the traffic light / sign actor (0: none)
+    SprPolyline line                    // 2 vertices, across the lane
+}
+message SprCrosswalk {
+    uint32      id
+    SprPolyline outline                 // a closed polygon (the last vertex joins the first)
+}
+message SprLaneSet {
+    uint64     seq                      // = the SPR frame's seq it belongs to (0: published without a frame)
+    uint64     stamp_ns                 // capture, as the frame
+    uint64     capture_wall_ns
+    SprSource  source                   // SIM_TRUTH now, CAMERA later
+    uint32     ego_lane                 // the lane under base_link (0: none / off road)
+    float      ego_lateral_m            // base_link's offset from ego_lane's centre, + left
+    float      ego_heading_rad          // base_link's heading relative to ego_lane's tangent, + left
+    float      ahead_m                  // the window used: 60
+    float      behind_m                 //                  20
+    repeated SprLane         lanes       [max_count:16]
+    repeated SprLaneBoundary boundaries  [max_count:24]
+    repeated SprStopLine     stop_lines  [max_count:8]
+    repeated SprCrosswalk    crosswalks  [max_count:8]
+}
+```
+
+- **Size.** A centre line with 16 vertices is ~80 B, so a lane is ~120 B. Typical Town01 view: 4–8 lanes, 6–10
+  boundaries, 1–2 stop lines, under 2 KB. Worst case at the caps, every polyline at 32 vertices: ~9 KB. That is over
+  the 8 KiB broadcast, so the producer simplifies harder (0.2 m) when a set would not fit; the encoder checks.
+- **Pairing.** By `seq` with the SPR frame (spr's Pairer). A consumer that only wants lanes reads `SprLaneSet` alone.
+- **Contract check.** In spr_frame's checker, plus the numpy twin:
+  - ids unique and non-zero;
+  - references (boundaries, neighbours, successors, stop-line lane) resolve inside the set;
+  - polylines have ≥ 2 vertices and lie inside the window +5 m;
+  - `ego_lane` is in `lanes` or 0;
+  - `direction` is ±1.
+- **Open for the brief:** the source.
+  - The waypoint API gives lanes, markings, colours and junctions directly, but sampling is per waypoint and
+    junctions are tricky.
+  - The `.xodr` precompute is exact but needs a parser.
+  - RoadLine pixels are what a camera sees, but have no topology.
+  - Whatever the source, the message stays.
+
 ### 2.4 Movers
 
 Per mover: class, pose and velocity in `base_link` with a 3 x 3 covariance of position and heading, the
