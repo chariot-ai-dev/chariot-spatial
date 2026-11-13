@@ -192,7 +192,7 @@ still wants it, and a box cannot hold a bending line. Proposal, for bond004 to a
 - **Open:** is a one-sided line (which side is free) worth one bit? Range limit (20 m like objects, or the grid's
   40 m)? bond004 says whether it wants this at all.
 
-### 2.3c Lanes: lane ground truth (PROPOSAL, step 6; the stand-in for camera lane perception)
+### 2.3c Lanes: lane ground truth (step 6, BUILT; the stand-in for camera lane perception)
 
 While perception is stubbed by CARLA's ground truth, SprTruth (or a sibling, `SprLaneTruth`) publishes the lanes
 around the ego, as camera lane perception will later. **The message is source-independent.** The source (the
@@ -300,8 +300,8 @@ message SprLaneSet {
     float      ego_heading_rad          // base_link's heading relative to ego_lane's tangent, + left
     float      ahead_m                  // the window used: 60
     float      behind_m                 //                  20
-    repeated SprLane         lanes       [max_count:16]
-    repeated SprLaneBoundary boundaries  [max_count:24]
+    repeated SprLane         lanes       [max_count:32]
+    repeated SprLaneBoundary boundaries  [max_count:32]
     repeated SprStopLine     stop_lines  [max_count:8]
     repeated SprCrosswalk    crosswalks  [max_count:8]
 }
@@ -323,6 +323,35 @@ message SprLaneSet {
   - The `.xodr` precompute is exact but needs a parser.
   - RoadLine pixels are what a camera sees, but have no topology.
   - Whatever the source, the message stays.
+
+**As built (step 6, spr 7d3eb33 and later).** pascal's ruling: the lanes come from the town's `.xodr` through
+LibCarla's own parser, offline.
+
+- **Precompute** (`tools/lanes/spr_lanes_precompute`, built by `tools/lanes/build.sh` against carla_ws's vendored
+  client; not in spr's Bazel graph, so spr stays CARLA-free). `client::Map(name, xodr)` samples every lane of the
+  topology every 0.5 m into `<town>.lanes`, in ENU. Per point: centre, width, both markings (type, colour,
+  lane-change), and the non-driving strip beside the lane with what lies past it (a sidewalk: a kerb). Plus the lane
+  graph, keyed (road, section, lane), and the crosswalks. Town01 loads in 28 ms. Crosswalk counts match the brief:
+  Town03 73, Town04 27, Town10HD 16.
+- **`spr_lanes`** (`src/impl/spr_lanes.{hh,cc}`): load, track, crop.
+  - The ego's lane is tracked through the last lane, its successors, predecessors and neighbours. It is re-seeded by
+    the nearest heading-compatible driving lane only when lost.
+  - Every lane in the window is cropped to the run of its points nearest the ego, nearest first, at most 32.
+  - Boundaries: right = the lane's outer side, left = the inner side, keyed (road, section, boundary index). Two
+    lanes share one boundary, the ids stay stable across frames, and markings inside junctions are dropped.
+  - A kerb (`LM_CURB`) is added at the outer edge of a shoulder that has a sidewalk past it.
+  - `check()` is the contract.
+- **`SprLaneTruth`** node (0xd0170009). One `SprLaneSet` per SPR frame, from the `EgoState` (contracts) of the frame's
+  stamp, so spr imports `system.contracts`. `SprRigReplayer` replays a recording's `ego_pose.csv` as `EgoState`
+  (I1).
+- **Measured.**
+  - Town01 lap replayed with no CARLA: 750/750 sets, the ego on a lane in all of them, crop p50 145 µs in the node.
+  - Walks through the lane graphs of Town01, 03, 04 and 10HD (3,000 sets each): contract held on all, crop p99
+    under 0.2 ms, encoded at most ~2.6 KB.
+  - Against the semantic cameras' RoadLines on the Town01 lap (`tools/spr_lanes_validate.py`): painted lines lie
+    p50 −2 mm, p95 8 cm from the `.xodr` line; boundaries marked NONE carry no paint; the kerb lines lie p50 0.16 m
+    from the grid's kerb cells. The other towns' paint check needs a CARLA run of each.
+- **Not yet:** stop lines (from the traffic lights' stop waypoints, which needs a server query); `speed_limit`.
 
 ### 2.4 Movers
 
