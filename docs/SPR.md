@@ -356,7 +356,10 @@ LibCarla's own parser, offline.
   to its approach lane, and duplicates are removed. Counts: Town01 72 lines before de-duplication, Town03 138,
   Town10HD 67. On the Town01 lap a stop line lies p50 0.34 m (p95 2.2 m) from its approach lane's end. The check
   against the server's `TrafficLight::GetStopWaypoints` is for slot C.
-- **Not yet:** `speed_limit`.
+- **Speed limits** (step 7): from the roads' `<type><speed>` in the `.xodr` (pugixml in the precompute: LibCarla
+  keeps them but exposes them to no client API), converted to m/s, at the lane's middle. A junction connector's road
+  has none of its own, so it takes its approach lane's. Town01: 40 km/h (25 mph) everywhere; Town03: 80/89 km/h;
+  Town04: 56–105 km/h. Every lane cropped on the walks and the lap carries one.
 
 ### 2.4 Movers
 
