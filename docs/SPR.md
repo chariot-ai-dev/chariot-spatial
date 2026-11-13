@@ -173,24 +173,28 @@ the real association), the class distribution over the enum (uint8 per class), a
 `base_link`, an existence confidence, and how the box was obtained (ground contact / two-view / hull over
 frames / truth), because the consumer weighs them differently. This is PERCEPTION.md §3a's output.
 
-### 2.3b Boundaries (PROPOSAL, step 6; not on the wire yet)
+### 2.3b Boundaries: non-road structures (step 7, BUILT; pascal's rule)
 
-Since step 5 a boundary (a hedge row, a fence, a wall, a guard rail: a group of obstacle cells >= 6 m long and
-<= 2 m wide on average) is never a static object; it stays grid cells. A planner that does not read the grid
-still wants it, and a box cannot hold a bending line. Proposal, for bond004 to accept or refuse:
-- **Message** `SprBoundary { uint16 id; SprClass cls; uint8 conf; int16 height_cm; float half_width;
-  uint8 n; int16 xy_cm[2 * 16] }`: a polyline of at most 16 vertices in `base_link` (cm, +-327 m), the boundary's
-  centre line, with its half width and its top over the support. 4 B per vertex: at most ~75 B a boundary.
-- **Header** `SprFrameHeader.boundaries[16]`, nearest first: at most ~1.2 KB more in the 8 KiB broadcast (movers 32
-  and objects 32 take ~3 KB today). New fields only, so old decoders skip them.
-- **Built from** the boundary groups `find_objects` already sets aside: the cells ordered along the group (its
-  least-area heading; a bend split where the order folds back), simplified by Douglas-Peucker at 0.2 m (half a
-  cell), cut into chains of <= 16 vertices. Half width = the group's area / its length. Structures (> 30 m^2) are
-  not boundaries: they stay cells.
-- **Bar** (as for objects): every polyline within 0.5 m of a CARLA level box of a boundary label (Fences, Walls,
-  GuardRail, Buildings, Vegetation rows), none over free floor, on the Town01 lap.
-- **Open:** is a one-sided line (which side is free) worth one bit? Range limit (20 m like objects, or the grid's
-  40 m)? bond004 says whether it wants this at all.
+Lanes (§2.3c) own the road's edges: kerbs and lane boundaries. The frame's boundaries are ONLY non-road structures:
+walls, fences, hedges, guard rails, other obstacle masses. A boundary is such a structure's edge facing the seen
+floor, as a polyline. Any piece within 0.3 m of a lane kerb is dropped.
+
+- **Message.** `SprFrameHeader.boundaries[16]` of `SprBoundary { id, cls (WALL / OTHER_OBSTACLE / VEGETATION),
+  height_m, line (SprBoundaryLine: <= 16 vertices, base_link cm, sint32) }`. New fields only: old decoders skip
+  them. The recorder writes `boundaries.jsonl`.
+- **Built** (`truth::find_boundaries`):
+  - the edge cells are a structure's seen cells with a seen floor or kerb neighbour, not under a mover (+0.3 m);
+  - they are grouped across one free cell and ordered along the group's longest path (two Dijkstra sweeps);
+  - pieces within 0.3 m of a kerb are cut out; pieces shorter than 3 m and groups lower than 0.4 m (the body band)
+    are dropped;
+  - the rest is simplified (Douglas-Peucker 0.2 m), cut at 16 vertices, nearest first, at most 16.
+- **Kerbs.** SprTruth gets them from the lane truth when given `lanes_file` and the EgoState feed (contracts): the
+  frame's lane set is cropped in-node and its `LM_CURB` lines are used.
+- **Measured** (the slot-C lap, offline = live replay, within 20 m): about 4 boundaries a frame (8 over the grid),
+  **none within 0.3 m of a kerb**. Their points lie p50 0.51 m from a CARLA structure box: the line runs through
+  the edge cells' centres, ~0.2 m inside the face, plus 0.2 m simplification. 7 % of a line's points (p50) fall on
+  seen floor where it bridges a one-cell gap. Image: `png-step6/bnd_0300.png` (the walls behind the sidewalks; the
+  low planter band under 0.4 m stays cells).
 
 ### 2.3c Lanes: lane ground truth (step 6, BUILT; the stand-in for camera lane perception)
 
