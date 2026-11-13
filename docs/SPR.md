@@ -351,7 +351,12 @@ LibCarla's own parser, offline.
   - Against the semantic cameras' RoadLines on the Town01 lap (`tools/spr_lanes_validate.py`): painted lines lie
     p50 −2 mm, p95 8 cm from the `.xodr` line; boundaries marked NONE carry no paint; the kerb lines lie p50 0.16 m
     from the grid's kerb cells. The other towns' paint check needs a CARLA run of each.
-- **Not yet:** stop lines (from the traffic lights' stop waypoints, which needs a server query); `speed_limit`.
+- **Stop lines** come from the `.xodr`'s signals, offline: traffic lights (1000001), stop signs (206) and yield
+  signs (205) are each drawn across every lane they are valid for, at their s. A line on a junction connector moves
+  to its approach lane, and duplicates are removed. Counts: Town01 72 lines before de-duplication, Town03 138,
+  Town10HD 67. On the Town01 lap a stop line lies p50 0.34 m (p95 2.2 m) from its approach lane's end. The check
+  against the server's `TrafficLight::GetStopWaypoints` is for slot C.
+- **Not yet:** `speed_limit`.
 
 ### 2.4 Movers
 
