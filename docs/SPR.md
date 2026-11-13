@@ -213,12 +213,43 @@ it.
 takes 2 vertices; a junction arc takes 8–12.
 
 ```
-enum SprLaneMarking { LM_UNKNOWN = 0  LM_NONE = 1  LM_SOLID = 2  LM_BROKEN = 3  LM_SOLID_SOLID = 4
-                      LM_SOLID_BROKEN = 5  LM_BROKEN_SOLID = 6  LM_BROKEN_BROKEN = 7  LM_BOTTS_DOTS = 8
-                      LM_GRASS = 9  LM_CURB = 10  LM_OTHER = 11 }          // OpenDRIVE roadMark types; left-right order
-enum SprLaneColor   { LC_UNKNOWN = 0  LC_WHITE = 1  LC_YELLOW = 2  LC_BLUE = 3  LC_GREEN = 4  LC_RED = 5  LC_OTHER = 6 }
-enum SprLaneKind    { LK_DRIVING = 0  LK_SHOULDER = 1  LK_PARKING = 2  LK_BIKING = 3  LK_SIDEWALK = 4  LK_OTHER = 5 }
-enum SprStopKind    { SK_UNKNOWN = 0  SK_STOP_SIGN = 1  SK_TRAFFIC_LIGHT = 2  SK_YIELD = 3 }
+enum SprLaneMarking {
+    LM_UNKNOWN = 0
+    LM_NONE = 1
+    LM_SOLID = 2
+    LM_BROKEN = 3
+    LM_SOLID_SOLID = 4
+    LM_SOLID_BROKEN = 5
+    LM_BROKEN_SOLID = 6
+    LM_BROKEN_BROKEN = 7
+    LM_BOTTS_DOTS = 8
+    LM_GRASS = 9
+    LM_CURB = 10
+    LM_OTHER = 11
+}             // OpenDRIVE roadMark types; left-right order
+enum SprLaneColor {
+    LC_UNKNOWN = 0
+    LC_WHITE = 1
+    LC_YELLOW = 2
+    LC_BLUE = 3
+    LC_GREEN = 4
+    LC_RED = 5
+    LC_OTHER = 6
+}
+enum SprLaneKind {
+    LK_DRIVING = 0
+    LK_SHOULDER = 1
+    LK_PARKING = 2
+    LK_BIKING = 3
+    LK_SIDEWALK = 4
+    LK_OTHER = 5
+}
+enum SprStopKind {
+    SK_UNKNOWN = 0
+    SK_STOP_SIGN = 1
+    SK_TRAFFIC_LIGHT = 2
+    SK_YIELD = 3
+}
 
 message SprPolyline {
     repeated sint32 xy_cm [max_count:64]   // x0, y0, x1, y1, ... base_link cm; ordered ALONG the lane's direction
@@ -263,7 +294,7 @@ message SprLaneSet {
     uint64     seq                      // = the SPR frame's seq it belongs to (0: published without a frame)
     uint64     stamp_ns                 // capture, as the frame
     uint64     capture_wall_ns
-    SprSource  source                   // SIM_TRUTH now, CAMERA later
+    SprSource  source                   // SIM_TRUTH now, PERCEPTION later
     uint32     ego_lane                 // the lane under base_link (0: none / off road)
     float      ego_lateral_m            // base_link's offset from ego_lane's centre, + left
     float      ego_heading_rad          // base_link's heading relative to ego_lane's tangent, + left
