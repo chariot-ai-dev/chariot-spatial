@@ -260,6 +260,10 @@ chunk would need a bridge; the layers compress well (mostly unknown or flat).
   stack, and TIPC split the header casts between the two: that member got about half. Two nodes of ONE
   process that both join the header group also mixed up each other's headers, so the recorder runs in its own
   process. Fixed in theia 874d6e5 (per-stack group types); with another stack up every count is full.
+- **A pg feed does not cross stacks.** Since the per-stack pg groups (theia 874d6e5), a node in one supervisor's
+  stack cannot join a feed published in another's. RDS streams do cross (iceoryx names are host-wide). So a
+  producer that needs a simulator's TIPC feeds (the truth renderer needs the movers) is composed into the
+  simulator's stack: the package provides the node, the workspace deploys it.
 - **A frame lost at startup, fixed.** The header is a pg broadcast: until a receiver has joined, the producer
   sends to nobody. Every producer (synthetic, replayer, truth) now holds its first frame until `min_members`
   receivers have joined the header feed (10 s at most); the probe's recorder no longer misses frame 1.
@@ -302,7 +306,53 @@ ramps, kerbs, a stop on the shoulder. Which CARLA towns have usable kerb and slo
   30–40 m. At range the cameras' rows land sparser than a cell, so the far grid is a lattice of seen and unseen
   cells: that is what an observer of this rig sees, and it is what the truth should say.
 - **Not measured: latency from CAPTURE.** The chunks carry sim time. carla_ws's EgoState now has a wall stamp,
-  but the camera chunks do not.
+  but the camera chunks do not. *(Measured in step 4, below.)*
+
+**Step 4 (2026-11-13): the lift by GATHER, movers and objects, the capture stamp.**
+
+- **The gather lift** (`build_lut` / `render_gather`, the default; PERCEPTION.md §3's lift, so the chair's network
+  output can use the same tables). One table per camera, built once from the rig (19 MB, 47 ms). For each cell
+  and height level it holds the pixel the cell's point projects to, plus a gate: that pixel's footprint at that
+  point, never less than the cell. The levels:
+  - the floor search, −0.3 to +0.5 m every 0.1 m, which finds a sidewalk or a kerb's top;
+  - the bands 0.25, 0.5, 0.8, 1.2, 1.6 and 2.0 m.
+
+  A cell is observed when a sampled pixel's real point lies inside the gate, i.e. a camera's footprint covers
+  the cell. The far-field hatching of the scatter lift is gone. Same frames, seen share by range, scatter → gather:
+
+  | | <10 m | 10–20 m | 20–30 m | 30–40 m |
+  |---|---|---|---|---|
+  | analytic scene (`spr_truth_test`) | 99 → 95 % | 78 → 93 % | 43 → 93 % | 22 → 91 % |
+  | Town01, 5 frames of the run below | 82 → 76 % | 52 → 55 % | 17 → 29 % | 10 → 22 % |
+
+  In Town01 the rest is occlusion by buildings. Near range loses a little because a building's interior behind its
+  façade is no longer "seen". Gather knows heights only at its band levels: an object's height is the highest
+  band hit, and canopies above 2 m are not seen.
+- **Movers** (§2.4). spr owns the contract (`SprMoverSet` on `SprMoverFeed`). carla_ws imports the spr package
+  and publishes one set per server frame, in `base_link` = the ego's rear axle at ground. The grid uses the same
+  origin: the actor origin sits at +1.386 m, carla_ws's `rear_axle_x`. A frame is held until its mover set
+  arrives (at most 100 ms), because the set comes with the ego state, after the cameras.
+- **Static objects** (§2.3). Groups of obstacle cells that no mover covers become oriented boxes, nearest first,
+  at most 32; source TRUTH. With a live mover feed, vehicles and persons are never static objects.
+- **Stamps.** `stamp_ns` = CARLA's sensor timestamp of the cameras (sim time; the consumer predicts in that
+  clock). `capture_wall_ns` = the same frame in CLOCK_REALTIME, from the mover set (carla_ws's EgoState.wall_ns:
+  when the client learned of the server frame).
+- **Where the truth renderer runs: in the simulator's stack.** A pg feed does not cross supervisor instances
+  (theia 874d6e5). So carla_ws composes spr's `SprTruth` and `SprRecorder` into its own stack (carla_ws 928d377),
+  as on a vehicle, where perception and its consumers share one stack.
+- **Town01, real time** (bond003's run of 2026-11-12 22:43): server at 14.1 frames/s, depth and semantic at
+  5.0 Hz, 6 parked cars, ego at 3 m/s.
+  - 375 of 375 frames rendered and recorded; the contract held on every one (numpy re-check, 0 problems).
+  - Movers in 374 of 375 frames (6 each; the first frame only precedes the feed). 70 of 70 seen mover boxes lie on
+    cells of their own class.
+  - Static objects: 32 per frame, i.e. at the cap: fence, hedge and pole fragments along the street.
+  - **Latency from capture** (`header.jsonl`: the frame's wall capture to publish / to recorded): p50 125 ms,
+    p99 184 ms, max 488 ms. From the same rig the night before:
+    - first camera chunk to published: p50 53 ms;
+    - the 8 chunks' spread within a frame: p50 43 ms;
+    - render: p50 16 ms.
+
+    The rest is CARLA delivering the frame's camera images after it announced the frame.
 
 
 ## 4. How a consumer must read it
