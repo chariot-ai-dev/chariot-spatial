@@ -354,6 +354,34 @@ ramps, kerbs, a stop on the shoulder. Which CARLA towns have usable kerb and slo
 
     The rest is CARLA delivering the frame's camera images after it announced the frame.
 
+**Step 5 (bond003's Town01 lap from spawn 121, 2026-11-13 13:18, 150 s real time, ~8 m/s, server 15.8 frames/s,
+depth and semantic 5.0 Hz):**
+- **Static objects, as built** (`find_objects`, `src/impl/spr_truth.hh`): a group of obstacle cells that is a
+  BOUNDARY (>= 6 m long and <= 2 m wide on average, however it bends: a hedge row, a fence, a guard rail) or a
+  STRUCTURE (> 30 m^2) stays the grid's cells, never boxed in fragments, and so does a box beside one. An object is
+  its cells at least 0.4 m over their support (road; the top of the low band); low cells join a group but do not
+  stretch its box. A group whose box would cover seen free floor is not an object (no splitting). The box heading
+  is the cells' least-area rectangle (an object seen on two faces is an L).
+- **Checked against CARLA's level geometry** (`tools/spr_objects_check.py`: `World::GetLevelBBs` object labels in
+  the grid's height window, plus the movers), over the whole lap: ~8 boxes a frame (was 32, the cap), **no box over
+  seen free floor** (max 0.2 m^2), **every box on a CARLA object**, box outside its object p95 0.35 m (within 20 m:
+  max 0.72 m, 7 of 725 boxes over 0.5 m). Not held: the box covering all of its object's seen extent (d_in) for
+  trees, whose level box is the canopy (81 of 725 boxes within 20 m over 0.5 m).
+- **CARLA's camera image shows the world one server frame before its stamp** in asynchronous mode: against the ego
+  pose of the image's own frame every box sits ~0.5 m ahead (8 m/s x 63 ms); against the previous frame's pose the
+  boxes fit (sticking out p50 0.25 -> 0.03 m). So the frame's true capture is one tick before `stamp_ns` and
+  `capture_wall_ns`, and the mover set joined by frame is one tick later than the image. To fix at the source
+  (carla_ws's stamp) or in SprTruth (stamp = the previous frame's time, the previous frame's movers).
+- **Latency from capture, split** (`timing_log`, `tools/spr_timing.py`), live lap (spr d808313): capture -> first
+  chunk p50 47 ms (CARLA's render and readback); first -> last of the 8 chunks p50 48 ms (CARLA delivering them one
+  after another); waiting for movers 0; render 12 ms; publish 1 ms; total p50 113 ms, p99 170 ms. With the gather
+  pipelined per camera (5a7a646) the render after the last chunk is p50 1.0 ms: the same lap replayed, p50 108 ms.
+  What remains is CARLA's: fewer sensors (no RGB when only truth is wanted) shortens both CARLA terms.
+- **I1, the truth producer alone** (INTEGRATION.md 4): `SprRigRecorder` in carla_ws's stack records the raw rig
+  (the 8 RDS streams + the mover feed, 3.3 GB for the lap); `test/rig_replay.sh` plays it into `SprTruth` under
+  `/Rig/*` with no CARLA (750/750 frames, contract held, movers 29/29 on their cells), and `spr_rig_render` runs
+  the same library offline (the lap in 15 s).
+
 
 ## 4. How a consumer must read it
 
