@@ -351,7 +351,12 @@ LibCarla's own parser, offline.
   - A kerb (`LM_CURB`) is added at the outer edge of a shoulder that has a sidewalk past it.
   - `check()` is the contract.
 - **`SprLaneTruth`** node (0xd0170009). One `SprLaneSet` per SPR frame, from the `EgoState` (contracts) of the frame's
-  stamp, so spr imports `system.contracts`. `SprRigReplayer` replays a recording's `ego_pose.csv` as `EgoState`
+  stamp, so spr imports `system.contracts`.
+  - **Kinematic mode** (pascal, 2026-11-14): lanes are MAP truth. With no SPR frame for 0.5 s of sim time (a kinematic
+    sim has no cameras) the node publishes from EgoState alone at `kinematic_hz` (10), with `seq` 0 and the stamp the
+    state's `sim_ns`. Same contract, same feed. It goes back to frame-paced when frames arrive.
+  - Measured (I1 replays, no CARLA): with no camera streams, 987 sets from 2,116 EgoStates, the ego on a lane in all,
+    contract held. With the lap's frames, 7 kinematic sets only at startup, before the first frame. `SprRigReplayer` replays a recording's `ego_pose.csv` as `EgoState`
   (I1).
 - **Measured.**
   - Town01 lap replayed with no CARLA: 750/750 sets, the ego on a lane in all of them, crop p50 145 µs in the node.
