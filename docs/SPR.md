@@ -198,6 +198,11 @@ floor, as a polyline. Any piece within 0.3 m of a lane kerb is dropped.
 
 ### 2.3c Lanes: lane ground truth (step 6, BUILT; the stand-in for camera lane perception)
 
+**Canonical in contracts since 2026-11-14** (pascal): `SprLaneSet` / `SprLaneFeed` are `system.contracts`' (bond001's
+verbatim copy); spr's own copy is dropped. `SprLaneTruth` publishes contracts' feed; the lane library and the
+relations (`@spr//src/impl:spr_relations`, no RDS) take `system_contracts_SprLaneSet`. The block below is the
+message as moved.
+
 While perception is stubbed by CARLA's ground truth, SprTruth (or a sibling, `SprLaneTruth`) publishes the lanes
 around the ego, as camera lane perception will later. **The message is source-independent.** The source (the
 waypoint API, an `.xodr` precompute, or RoadLine pixels) waits for pascal's research brief. bond001 adds it to
