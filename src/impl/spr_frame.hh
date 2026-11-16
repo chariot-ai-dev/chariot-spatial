@@ -59,6 +59,12 @@ struct View {
     }
 };
 
+// SPR-EXTENSIONS P6: an enum value this reader does not know is read CONSERVATIVELY. A class value beyond the
+// SprClass it was built with (a later minor's, e.g. TERRAIN = 14) is read as OTHER_OBSTACLE: an obstacle, never floor.
+// A known value is returned as it is. (A mover of an unknown class is a moving obstacle: check() accepts it.)
+constexpr uint32_t kMaxKnownClass = 13;   // SprClass OTHER_OBSTACLE: the last value of this build
+uint32_t conservative_class(uint32_t raw);
+
 // Structural checks + the View. Returns "" or the first violation.
 std::string make_view(const Header& h, const std::vector<Part>& parts, View& out);
 

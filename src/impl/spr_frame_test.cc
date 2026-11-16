@@ -114,6 +114,20 @@ int main() {
         auto g = build(base(), wire::kVersion, 1u << 16);
         EXPECT(!frame::check_frame(*g.h, g.parts()).empty(), "chunk major 1 refused");
     }
+    // ---- P6: unknown class values read conservatively; an unknown mover class accepted as a moving obstacle
+    EXPECT(frame::conservative_class(14) == 13 && frame::conservative_class(200) == 13, "unknown class -> OTHER_OBSTACLE");
+    EXPECT(frame::conservative_class(1) == 1 && frame::conservative_class(0) == 0, "known classes unchanged");
+    {
+        auto f = build(base(), (0u << 16) | 1u, (0u << 16) | 1u);
+        auto& m = f.h->movers[f.h->movers_count++];
+        m = system_spr_SprMover_init_zero;
+        m.id = 1; m.half_x = m.half_y = m.half_z = 1.0f;
+        m.cls = static_cast<system_spr_SprClass>(14);            // a later minor's class
+        f.h->n_movers = 1;
+        EXPECT(frame::check_frame(*f.h, f.parts()).empty(), "a mover of an unknown class accepted (moving obstacle)");
+        m.cls = system_spr_SprClass_SprClass_FLOOR;              // a KNOWN class that does not move
+        EXPECT(!frame::check_frame(*f.h, f.parts()).empty(), "a FLOOR mover refused");
+    }
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
     return fails ? 1 : 0;
 }

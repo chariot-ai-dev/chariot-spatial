@@ -69,6 +69,10 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
     return "";
 }
 
+uint32_t conservative_class(uint32_t raw) {
+    return raw <= kMaxKnownClass ? raw : static_cast<uint32_t>(system_spr_SprClass_SprClass_OTHER_OBSTACLE);
+}
+
 std::string check(const Header& h, const View& v, const std::vector<uint32_t>& required) {
     if (version_major(h.version) != kMajor)                             // P1: any minor of our major
         return "header version major " + std::to_string(version_major(h.version)) + " (minor " +
@@ -94,8 +98,10 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
             !std::isfinite(m.vy) || !(m.half_x > 0) || !(m.half_y > 0) || !(m.half_z > 0) || m.var_x < 0 ||
             m.var_y < 0 || m.var_yaw < 0)
             return "mover " + std::to_string(m.id) + " not a finite box with variances >= 0";
-        if (m.cls != system_spr_SprClass_SprClass_PERSON && m.cls != system_spr_SprClass_SprClass_VEHICLE &&
-            m.cls != system_spr_SprClass_SprClass_MOBILITY)
+        // a mover's class: a KNOWN class that does not move is refused; an unknown value (a later minor's) is a
+        // moving obstacle (P6), accepted
+        if ((uint32_t)m.cls <= kMaxKnownClass && m.cls != system_spr_SprClass_SprClass_PERSON &&
+            m.cls != system_spr_SprClass_SprClass_VEHICLE && m.cls != system_spr_SprClass_SprClass_MOBILITY)
             return "mover " + std::to_string(m.id) + " of class " + std::to_string(m.cls);
     }
     for (pb_size_t i = 0; i < h.objects_count; ++i) {
