@@ -35,21 +35,25 @@ struct Part {
     uint32_t n_layers = 0;
 };
 
-// The planes of one frame, by SprLayer id (1..11).
+// The planes of one frame, by SprLayer id (SPR-EXTENSIONS P2: ids 0..255; a reader uses the ids it knows and
+// ignores the rest). A multi-channel layer (P3) is `channels` planes of cells, each 64-byte aligned, channel-major.
 struct View {
     uint32_t width = 0, height = 0;
-    const uint8_t* plane[12] = {nullptr};
-    uint32_t dtype[12] = {0};
-    int32_t  unknown[12] = {0};
+    const uint8_t* plane[256] = {nullptr};
+    uint32_t dtype[256] = {0};      // the base SprDtype (low byte)
+    uint32_t channels[256] = {0};
+    int32_t  unknown[256] = {0};
 
     uint32_t cells() const { return width * height; }
-    bool has(uint32_t layer) const { return layer < 12 && plane[layer]; }
+    bool has(uint32_t layer) const { return layer < 256 && plane[layer]; }
+    // channel 0 of a layer (every core layer is single-channel)
     int32_t at(uint32_t layer, size_t i) const {
         const uint8_t* p = plane[layer];
         switch (dtype[layer]) {
             case 1: return p[i];
             case 2: return static_cast<int8_t>(p[i]);
             case 3: { int16_t v; std::memcpy(&v, p + 2 * i, 2); return v; }
+            case 4: { uint16_t v; std::memcpy(&v, p + 2 * i, 2); return v; }
             default: return 0;
         }
     }

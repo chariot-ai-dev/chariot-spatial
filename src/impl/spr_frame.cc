@@ -32,23 +32,32 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
         const auto* tab = reinterpret_cast<const SprChunkLayer*>(ch + 1);
         for (uint32_t j = 0; j < ch->n_layers; ++j) {
             const auto& T = tab[j];
+            const std::string lid = "layer " + std::to_string(T.layer);
+            // ---- STRUCTURE: every entry, known or not (the table describes itself; SPR-EXTENSIONS P2)
             const system_spr_SprLayerDesc* L = nullptr;
             for (pb_size_t k = 0; k < h.layers_count; ++k)
                 if ((uint32_t)h.layers[k].layer == T.layer) L = &h.layers[k];
-            if (!L) return "chunk carries layer " + std::to_string(T.layer) + " the header lacks";
+            if (!L) return "chunk carries " + lid + " the header lacks";
             if (T.dtype != (uint32_t)L->dtype || T.offset_bytes != L->offset_bytes ||
                 T.size_bytes != L->size_bytes || T.unknown != L->unknown)
-                return "layer " + std::to_string(T.layer) + " table entry != header";
-            const auto* d = layer_def(T.layer);
-            if (!d || d->dtype != T.dtype || d->unknown != T.unknown)
-                return "layer " + std::to_string(T.layer) + " dtype/unknown not the spec's";
-            if (T.size_bytes != cells * dtype_size(T.dtype))
-                return "layer " + std::to_string(T.layer) + " size";
-            if (T.offset_bytes % kAlign || T.offset_bytes + T.size_bytes > ch->total_bytes)
-                return "layer " + std::to_string(T.layer) + " offset";
-            if (v.plane[T.layer]) return "layer " + std::to_string(T.layer) + " twice";
+                return lid + " table entry != header";
+            if (T.layer == 0 || T.layer > kMaxLayerId) return lid + " id outside 1..255";
+            if (T.offset_bytes % kAlign) return lid + " offset not aligned";
+            if (T.offset_bytes < table_bytes(ch->n_layers) || T.size_bytes > ch->total_bytes ||
+                T.offset_bytes > ch->total_bytes - T.size_bytes)
+                return lid + " outside its chunk";
+            const uint32_t chans = dtype_channels(T.dtype), es = dtype_size(T.dtype);
+            if (es && T.size_bytes != (chans == 1 ? cells * es : chans * align_up(cells * es)))
+                return lid + " size";
+            if (v.plane[T.layer]) return lid + " twice";
+            // ---- the SPEC: only for ids this reader knows; an unknown id is skipped (kept in the View, unread)
+            if (const auto* d = layer_def(T.layer)) {
+                if (chans != 1 || d->dtype != dtype_base(T.dtype) || d->unknown != T.unknown)
+                    return lid + " dtype/unknown not the spec's";
+            }
             v.plane[T.layer] = base + T.offset_bytes;
-            v.dtype[T.layer] = T.dtype;
+            v.dtype[T.layer] = dtype_base(T.dtype);
+            v.channels[T.layer] = chans;
             v.unknown[T.layer] = T.unknown;
         }
     }

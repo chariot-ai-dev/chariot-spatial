@@ -30,6 +30,7 @@ constexpr uint32_t kVersion = (kMajor << 16) | kMinor;
 constexpr uint32_t version_major(uint32_t v) { return v >> 16; }
 constexpr uint32_t version_minor(uint32_t v) { return v & 0xffffu; }
 constexpr uint32_t kMaxLayers = 16;
+constexpr uint32_t kMaxLayerId = 255;     // P2: 1-127 core, 128-191 registered extension, 192-255 opaque feature
 constexpr uint32_t kAlign = 64;
 
 struct SprChunkLayer {
@@ -58,12 +59,18 @@ struct SprChunkHeader {
 static_assert(sizeof(SprChunkHeader) == 64, "chunk header is one cache line");
 static_assert(sizeof(SprChunkLayer) == 16, "layer entry is 16 bytes");
 
+// A table entry's dtype (SPR-EXTENSIONS P3): the SprDtype in the LOW byte, channels - 1 in the HIGH byte (0 in every
+// frame before P3: one channel). The header's SprLayerDesc.dtype carries the same encoded value.
+inline uint32_t dtype_base(uint32_t code) { return code & 0xffu; }
+inline uint32_t dtype_channels(uint32_t code) { return ((code >> 8) & 0xffu) + 1; }
 inline uint32_t dtype_size(uint32_t dtype) {
-    switch (dtype) {
+    switch (dtype_base(dtype)) {
         case 1: return 1;   // DTYPE_U8
         case 2: return 1;   // DTYPE_I8
         case 3: return 2;   // DTYPE_I16
-        default: return 0;
+        case 4: return 2;   // DTYPE_U16 (P3)
+        case 5: return 2;   // DTYPE_F16 (P3)
+        default: return 0;  // a dtype this reader does not know (a later minor): sized by the table only
     }
 }
 
