@@ -128,6 +128,10 @@ int main() {
         m.cls = system_spr_SprClass_SprClass_FLOOR;              // a KNOWN class that does not move
         EXPECT(!frame::check_frame(*f.h, f.parts()).empty(), "a FLOOR mover refused");
     }
+    // ---- P9: the header budget (static nanopb max vs the pg cap): reported; the build itself asserts it
+    std::printf("SprFrameHeader nanopb max %d B, SprMoverSet %d B, pg cap %zu B (%.0f %% / %.0f %%)\n",
+                system_spr_SprFrameHeader_size, system_spr_SprMoverSet_size, wire::kPgCap,
+                100.0 * system_spr_SprFrameHeader_size / wire::kPgCap, 100.0 * system_spr_SprMoverSet_size / wire::kPgCap);
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
     return fails ? 1 : 0;
 }

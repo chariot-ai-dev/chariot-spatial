@@ -14,6 +14,8 @@
 
 #include <cstddef>
 #include <cstdint>
+
+#include "system/spr/spr.pb.h"
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -87,6 +89,15 @@ inline uint64_t now_ns() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull +
            static_cast<uint64_t>(ts.tv_nsec);
 }
+
+// ---- the header budget (SPR-EXTENSIONS P9, pascal's): every pg message spr sends must fit Theia's pg payload cap.
+// The STATIC nanopb maximum (every repeated field at its max_count) is what counts, so the build checks it: a field
+// added to the header that could overflow the cap fails HERE, not as a drop at run time. kPgCap mirrors theia's
+// ::theia::runtime::kMaxPgPayload (PgClient.hh, 5474bf5); SprTruth's handlers (which link the runtime) assert the two
+// are equal.
+constexpr size_t kPgCap = 65000;
+static_assert(system_spr_SprFrameHeader_size <= kPgCap, "SprFrameHeader's nanopb max exceeds the pg payload cap");
+static_assert(system_spr_SprMoverSet_size <= kPgCap, "SprMoverSet's nanopb max exceeds the pg payload cap");
 
 // ---- the layer catalogue (SPR.md §2.2) --------------------------------------
 
