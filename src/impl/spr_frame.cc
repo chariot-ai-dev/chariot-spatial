@@ -21,6 +21,8 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
         const auto* base = static_cast<const uint8_t*>(part.c.data);
         const auto* ch = reinterpret_cast<const SprChunkHeader*>(base);
         if (ch->magic != kMagic) return "chunk magic";
+        if (version_major(ch->version) != kMajor)                       // P1: any minor of our major
+            return "chunk version major " + std::to_string(version_major(ch->version));
         if (ch->seq != h.seq || ch->stamp_ns != h.stamp_ns) return "chunk seq/stamp != header";
         if (ch->width != g.width || ch->height != g.height || ch->profile != (uint32_t)h.profile)
             return "chunk grid != header grid";
@@ -59,7 +61,9 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
 }
 
 std::string check(const Header& h, const View& v, const std::vector<uint32_t>& required) {
-    if (h.version != kVersion) return "header version " + std::to_string(h.version);
+    if (version_major(h.version) != kMajor)                             // P1: any minor of our major
+        return "header version major " + std::to_string(version_major(h.version)) + " (minor " +
+               std::to_string(version_minor(h.version)) + ")";
     const auto& g = h.grid;
     if (h.profile == system_spr_SprProfile_SprProfile_WC) {
         if (g.width != 160 || g.height != 160 || std::fabs(g.resolution_m - 0.10f) > 1e-6f)

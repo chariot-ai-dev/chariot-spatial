@@ -21,7 +21,14 @@
 namespace ara::spr::wire {
 
 constexpr uint32_t kMagic = 0x30525053u;   // "SPR0" little-endian
-constexpr uint32_t kVersion = 0;           // SPR.md version
+// SPR.md §1.7, SPR-EXTENSIONS P1: version = major << 16 | minor (today's 0 = 0.0). A consumer accepts its own
+// MAJOR and ANY minor: a minor only adds (layers, fields, enum values), never changes a meaning; a major is a new
+// contract. The same encoding in the chunk header and SprFrameHeader.version.
+constexpr uint32_t kMajor = 0;
+constexpr uint32_t kMinor = 0;
+constexpr uint32_t kVersion = (kMajor << 16) | kMinor;
+constexpr uint32_t version_major(uint32_t v) { return v >> 16; }
+constexpr uint32_t version_minor(uint32_t v) { return v & 0xffffu; }
 constexpr uint32_t kMaxLayers = 16;
 constexpr uint32_t kAlign = 64;
 
