@@ -1,8 +1,10 @@
 # SPR extensibility: a review against SpatialBEV, and a proposal (opus, s-8d6f1fb4 track 1, v0.2, 2026-11-16)
 
 **Status: AGREED in substance with bond002 (owner of SPR.md; review on s-483d474c, 2026-11-16); v0.2 folds in
-his three corrections and his answers to §5. Nothing here is built. bond002 builds the CONSUMER half (P1, P2, P6,
-P9) next, once pascal sets the order; the producer half follows.** It
+his three corrections and his answers to §5. **The CONSUMER half is BUILT and merged (bond002, spr day0 23b5a71:
+P1 b2dda98, P2 f89e3f2, P6 d0a26af, P9 23b5a71; the P9 suite passes in full, lap replays byte-identical). The
+PRODUCER half (P4 layers, TERRAIN, P5 aux) is opus's, for camera perception; carla_ws / viz / road take the new spr
+at next session's pin.** It
 reviews SPR.md and the `.art` as built (spr day0 0930fe9) against AirLab's SpatialBEV and against what camera
 perception (percept, track 2) will emit, and proposes how SPR grows by extra channels without breaking a consumer.
 The frame's messages (SprFrameHeader, SprLayerDesc, SprObject, SprMover, SprClass) live in `system.spr`, so the
