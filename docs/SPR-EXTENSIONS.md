@@ -147,36 +147,51 @@ table entry outside the chunk is still refused.
 5. Order: bond002 builds the consumer half (P1, P2, P6, P9 in spr_frame / View / spr_rec.py / the replayer) when
    pascal sets it; the producer half (P4 layers, TERRAIN, P5 aux) after every consumer is rebuilt.
 
-## 6. Worked example of the producer half: hull boxes (opus, 2026-11-16, proposal for pascal as owner)
+## 6. Worked example of the producer half: hull boxes (opus; P10 approved by pascal as owner, REVISED by the user, 2026-11-16)
 
 The first producer of the extension points is the camera perception's object layer: static 3D boxes by SHAPE FROM
 SILHOUETTE (PERCEPTION.md §3a; percept `teacher/hull.py`): a world-frame voxel grid carved per view with SuperMap's
 rule 1 (log-odds: confirmed / seen through / occluded, from the network's depth DISTRIBUTION at the voxel's pixel) and
 labelled by rule 2 (class fusion through the network's confusion matrix measured on a training town). Movers stay
-movers. `SprObject` already has `source = OBJ_HULL`; what a hull box knows and the message cannot say today:
+movers. `SprObject` already has `source = OBJ_HULL`.
+
+**The user's rule (2026-11-16): SPR keeps boxes GEOMETRIC, with COVARIANCE; it does not put them on the grid.** The
+semantic world tracks them into its grid, the planner into its motion model: each consumer does its own fusion, so the
+source states the box and its uncertainty only. Hence no `instance` layer (no cell -> box ids in the frame) and no
+footprint-occupancy `fill` (a grid notion; the box's uncertainty carries what it said).
 
 **P10 SprObject, new fields only (P7: absent = not filled; old decoders skip them):**
 
-| field | type | meaning (hull) |
+| field | type | meaning |
 |---|---|---|
-| `filled` | uint32 | bitmask of the optional fields below the producer set (proto3 cannot tell 0 from absent) |
+| `filled` | uint32 | bitmask of the optional fields below that the producer set (proto3 cannot tell 0 from absent): bit 0 `class_probs`, 1 `n_views`, 2 `exist_logodds_c`, 3 `z_bottom_cm`, 4 pose covariance, 5 extent variances, 6 `var_z_bottom` |
 | `class_probs` | repeated uint32 [max_count:16] | 0..255 per SprClass id: rule 2's posterior (P7) |
-| `n_views` | uint32 | distinct confirming views of the box's best voxel: the hull's support (1 = a single silhouette, unbounded along the ray) |
-| `exist_logodds_c` | sint32 | rule 1's existence state x 100 (the consumer's map can continue it); `exist_conf` stays its logistic, 0..255 |
-| `extent_sigma_cm` | uint32 | one-sigma of the box extent (hull: the voxel plus the pixel footprint at the box's range) |
-| `fill` | uint32 | 0..255: share of the box footprint the hull occupies (a thin pole in a box vs a solid car) |
+| `n_views` | uint32 | distinct confirming views of the box: the hull's support (1 = a single silhouette, unbounded along the ray) |
+| `exist_logodds_c` | sint32 | rule 1's existence state x 100 (a consumer can continue it); `exist_conf` stays its logistic, 0..255 |
 | `z_bottom_cm` | sint32 | box bottom above the grid plane: 0 = standing, > 0 = an overhang (a table top, a barrier) |
+| `cov_xx`, `cov_xy`, `cov_xyaw`, `cov_yy`, `cov_yyaw`, `cov_yawyaw` | float | the pose covariance of (x, y, yaw) in base_link, the 3 x 3's upper triangle (m^2, m rad, rad^2); SprMover's three diagonal variances are its special case |
+| `var_half_x`, `var_half_y`, `var_height` | float | the extents' variances (m^2) |
+| `var_z_bottom` | float | the bottom's variance (m^2), when `z_bottom_cm` is filled |
 
-**P4 `instance` (extension 128, U16):** the SprObject `id` occupying each grid cell (0 = none), so the semantic map
-associates the grid's obstacle cells with the boxes without re-deriving the footprint.
+**How the hull derives the covariance** (`hull.py`): per box, from the voxel size, the pixel footprint at the box's
+range, and the view geometry: with two or more well-separated views the position is triangulated (sigma ~ the voxel
+plus the footprint); with a single silhouette (`n_views` = 1, or views within a few degrees of each other) the
+uncertainty along the viewing ray is large (bounded by the depth bin's width at that range), small across it, so the
+2 x 2 position block is elongated along the ray and rotated into base_link; yaw's variance from the extents'
+aspect (a near-square box has a poorly defined yaw). **Checked, not assumed:** the eval reports whether the stated
+covariance is CALIBRATED: the normalised error squared (NEES) of the matched boxes' (x, y, yaw) error against the
+chi-square distribution with 3 degrees of freedom, on Town02 and Town05.
 
-**Budget:** 32 objects x (16 x ~2 B + 6 fields x ~3 B) ~ 1.6 KB more in the header's static nanopb max (today 8,341 B
-of 65,000: checked at build time, P9). `instance` = 80 KB on the road grid, inside the 1 MiB pool of P8.
+**Budget:** 32 objects x (16 class probs ~2 B + 4 ints ~3 B + 10 floats 5 B with tags) ~ 3.2 KB more in the header's
+static nanopb max (today 8,341 B of 65,000: checked at build time, P9). No grid budget change.
 
-**Conservative reads (P6):** a consumer that does not read the new fields keeps today's meaning (box, class,
-exist_conf); `n_views` = 1 or `fill` < 64 marks a box the map should treat as an unknown obstacle, not as free space
-around a known shape.
+**Conservative reads (P6, pascal's wording):** a consumer that does not read the new fields keeps today's meaning (box,
+class, exist_conf). A box with `n_views` = 1 is never FREE space: the consumer keeps its footprint as an obstacle whose
+SHAPE is unknown (its class posterior still stands), and reads its covariance, not its extents, as the support.
 
-**Measured first** (percept `docs/BASELINE-…`/step report on s-8d6f1fb4): the boxes against CARLA's static box truth on
-held-out Town02 / Town05, labels-as-input ceiling vs teacher vs student; the fields above are what the eval showed the
-consumer needs to weigh a box.
+**Tests (P9 style, landed with the fields):** (a) an old consumer given a frame whose objects carry every P10 field:
+unchanged meaning (the checker accepts it, the box / class / exist_conf read back bit-identical); (b) the new reader:
+every P10 value round-trips through nanopb; (c) the header's static max stays under 65,000 at build time.
+
+**Measured first** (percept step 3 report on s-8d6f1fb4): the boxes against CARLA's static box truth on held-out
+Town02 / Town05, labels-as-input ceiling vs teacher vs student; the next round adds the covariance calibration.
