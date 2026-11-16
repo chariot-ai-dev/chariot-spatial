@@ -146,3 +146,37 @@ table entry outside the chunk is still refused.
    P5, P6 (enforced in the checker's tests), P7, P9; landing order consumers first.
 5. Order: bond002 builds the consumer half (P1, P2, P6, P9 in spr_frame / View / spr_rec.py / the replayer) when
    pascal sets it; the producer half (P4 layers, TERRAIN, P5 aux) after every consumer is rebuilt.
+
+## 6. Worked example of the producer half: hull boxes (opus, 2026-11-16, proposal for pascal as owner)
+
+The first producer of the extension points is the camera perception's object layer: static 3D boxes by SHAPE FROM
+SILHOUETTE (PERCEPTION.md §3a; percept `teacher/hull.py`): a world-frame voxel grid carved per view with SuperMap's
+rule 1 (log-odds: confirmed / seen through / occluded, from the network's depth DISTRIBUTION at the voxel's pixel) and
+labelled by rule 2 (class fusion through the network's confusion matrix measured on a training town). Movers stay
+movers. `SprObject` already has `source = OBJ_HULL`; what a hull box knows and the message cannot say today:
+
+**P10 SprObject, new fields only (P7: absent = not filled; old decoders skip them):**
+
+| field | type | meaning (hull) |
+|---|---|---|
+| `filled` | uint32 | bitmask of the optional fields below the producer set (proto3 cannot tell 0 from absent) |
+| `class_probs` | repeated uint32 [max_count:16] | 0..255 per SprClass id: rule 2's posterior (P7) |
+| `n_views` | uint32 | distinct confirming views of the box's best voxel: the hull's support (1 = a single silhouette, unbounded along the ray) |
+| `exist_logodds_c` | sint32 | rule 1's existence state x 100 (the consumer's map can continue it); `exist_conf` stays its logistic, 0..255 |
+| `extent_sigma_cm` | uint32 | one-sigma of the box extent (hull: the voxel plus the pixel footprint at the box's range) |
+| `fill` | uint32 | 0..255: share of the box footprint the hull occupies (a thin pole in a box vs a solid car) |
+| `z_bottom_cm` | sint32 | box bottom above the grid plane: 0 = standing, > 0 = an overhang (a table top, a barrier) |
+
+**P4 `instance` (extension 128, U16):** the SprObject `id` occupying each grid cell (0 = none), so the semantic map
+associates the grid's obstacle cells with the boxes without re-deriving the footprint.
+
+**Budget:** 32 objects x (16 x ~2 B + 6 fields x ~3 B) ~ 1.6 KB more in the header's static nanopb max (today 8,341 B
+of 65,000: checked at build time, P9). `instance` = 80 KB on the road grid, inside the 1 MiB pool of P8.
+
+**Conservative reads (P6):** a consumer that does not read the new fields keeps today's meaning (box, class,
+exist_conf); `n_views` = 1 or `fill` < 64 marks a box the map should treat as an unknown obstacle, not as free space
+around a known shape.
+
+**Measured first** (percept `docs/BASELINE-…`/step report on s-8d6f1fb4): the boxes against CARLA's static box truth on
+held-out Town02 / Town05, labels-as-input ceiling vs teacher vs student; the fields above are what the eval showed the
+consumer needs to weigh a box.
