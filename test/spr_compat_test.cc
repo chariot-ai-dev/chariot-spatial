@@ -16,6 +16,9 @@
 //   T6  extension 130 whose plane runs past its chunk     -> REFUSED (structural checks on EVERY entry)
 //   T6b extension 130 at an offset that is not 64-aligned -> REFUSED
 //   T7  a KNOWN id (class) with a wrong dtype             -> REFUSED (the dtype / unknown check stays for known ids)
+//   T8  P10 (§6): an object carrying EVERY P10 field      -> accepted; box / class / exist_conf read back unchanged
+//   T9  P10: every P10 value round-trips through nanopb (encode + decode of the header)
+// (P10's third test, the header's static max under 65,000, is spr_wire.hh's static_assert: a build failure.)
 //
 // The API this needs beyond today's (proposed; bond002 may name it otherwise and adapt the test):
 //   uint32_t ara::spr::frame::conservative_class(uint32_t raw);   // P6: SprClass value -> the value to act on
@@ -27,6 +30,10 @@
 #include "spr/spr_frame.hh"
 #include "spr/spr_wire.hh"
 
+#include <pb_decode.h>
+#include <pb_encode.h>
+
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -232,6 +239,52 @@ int main() {
         f.h.layers[1].dtype = static_cast<system_spr_SprDtype>(3);     // class as I16: the spec says U8
         reinterpret_cast<wire::SprChunkLayer*>(reinterpret_cast<wire::SprChunkHeader*>(f.chunks[0].data()) + 1)[1].dtype = 3;
         EXPECT(!verdict(f).empty(), "T7 a known layer with the wrong dtype accepted");
+    }
+    {   // T8 + T9: one hull object with every P10 field
+        auto f = build(V01, {});
+        auto& o = f.h.objects[0];
+        o.id = 3; o.track_hint = 0; o.cls = static_cast<system_spr_SprClass>(13); o.class_conf = 200;
+        o.x = 6.5f; o.y = -1.25f; o.yaw = 0.3f; o.half_x = 2.2f; o.half_y = 0.9f; o.height = 1.5f;
+        o.exist_conf = 230; o.source = static_cast<system_spr_SprObjectSource>(2);          // OBJ_HULL
+        o.filled = 0x7f;
+        o.class_probs_count = 16;
+        for (int k = 0; k < 16; ++k) o.class_probs[k] = static_cast<uint32_t>((k * 37) % 256);
+        o.n_views = 5; o.exist_logodds_c = -125; o.z_bottom_cm = 40;
+        o.cov_xx = 0.04f; o.cov_xy = 0.01f; o.cov_xyaw = 0.002f; o.cov_yy = 0.09f; o.cov_yyaw = -0.003f; o.cov_yawyaw = 0.05f;
+        o.var_half_x = 0.01f; o.var_half_y = 0.02f; o.var_height = 0.03f; o.var_z_bottom = 0.04f;
+        f.h.objects_count = 1;
+        f.h.n_objects = 1;
+        const auto e = verdict(f);
+        EXPECT(e.empty(), "T8 a frame whose object carries every P10 field refused: %s", e.c_str());
+        // T9: encode, decode, compare
+        static uint8_t buf[system_spr_SprFrameHeader_size];
+        pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+        const bool enc = pb_encode(&os, system_spr_SprFrameHeader_fields, &f.h);
+        EXPECT(enc, "T9 nanopb encode failed: %s", PB_GET_ERROR(&os));
+        frame::Header d = system_spr_SprFrameHeader_init_zero;
+        pb_istream_t is = pb_istream_from_buffer(buf, os.bytes_written);
+        const bool dec = enc && pb_decode(&is, system_spr_SprFrameHeader_fields, &d);
+        EXPECT(dec, "T9 nanopb decode failed: %s", PB_GET_ERROR(&is));
+        if (dec) {
+            const auto& q = d.objects[0];
+            EXPECT(d.objects_count == 1, "T9 objects_count %u", (unsigned)d.objects_count);
+            // the old meaning, unchanged
+            EXPECT(q.id == 3 && q.cls == o.cls && q.class_conf == 200 && q.x == o.x && q.y == o.y && q.yaw == o.yaw &&
+                   q.half_x == o.half_x && q.half_y == o.half_y && q.height == o.height && q.exist_conf == 230 &&
+                   q.source == o.source, "T8 the old fields changed through the round trip");
+            // every P10 value
+            bool probs = q.class_probs_count == 16;
+            for (int k = 0; probs && k < 16; ++k) probs = q.class_probs[k] == o.class_probs[k];
+            EXPECT(probs, "T9 class_probs did not round-trip");
+            EXPECT(q.filled == 0x7f && q.n_views == 5 && q.exist_logodds_c == -125 && q.z_bottom_cm == 40,
+                   "T9 filled / n_views / exist_logodds_c / z_bottom_cm did not round-trip");
+            EXPECT(q.cov_xx == o.cov_xx && q.cov_xy == o.cov_xy && q.cov_xyaw == o.cov_xyaw && q.cov_yy == o.cov_yy &&
+                   q.cov_yyaw == o.cov_yyaw && q.cov_yawyaw == o.cov_yawyaw, "T9 the pose covariance did not round-trip");
+            EXPECT(q.var_half_x == o.var_half_x && q.var_half_y == o.var_half_y && q.var_height == o.var_height &&
+                   q.var_z_bottom == o.var_z_bottom, "T9 the extent variances did not round-trip");
+        }
+        std::printf("P10: header encoded %zu B of the static max %zu B\n", os.bytes_written,
+                    (size_t)system_spr_SprFrameHeader_size);
     }
     std::printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
