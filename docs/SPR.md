@@ -161,6 +161,8 @@ refuses a frame that lacks them.
 | `slope_x`, `slope_y` | int8, 0.5° | the surface's slope along x and y, from the producer's own plane fit (not for the consumer to differentiate a noisy elevation) | -128 | wc, road |
 | `step` | int8, cm | the largest height discontinuity at the cell: + a step up (kerb, threshold), - a drop (hole, stair down) | -128 | wc, road |
 | `surface` | uint8 enum | paved, tiles, carpet, gravel, grass, soil, wet, snow-or-ice, grating | 0 | wc; road optional |
+| `ground_use` | uint8 enum SprGroundUse | what the ground is FOR (M1): 1 sidewalk, 2 road, 3 bike lane, 4 crosswalk, 5 terrain, 6 parking, 7 other ground, 8 bike lane red/brown, 9 bike lane green; 10-15 reserved; an unknown id reads as other ground. The plain majority of the cell's ground points' labels; NO walkable verdict (the consumer's, e.g. the WC domain). CARLA: from the semantic tags; crosswalks / bike lanes / parking from the map onto road cells (crosswalk > bike lane > parking) | 0 | wc; road optional (SprTruth `ground_use`) |
+| `ground_use_conf` | uint8 | how sure and from where: 129-255 = from the image (255 x the majority's share: a mixed cell at a kerb line reads low), 128 = map-derived, 0 = unknown | 0 | with `ground_use` |
 | `roughness` | uint8, mm rms | short-wave unevenness (cobbles, roots) | 255 | optional |
 
 "Holes, bumps, unknown objects to pass around" are these layers read together: a hole is `step` < 0, a bump
