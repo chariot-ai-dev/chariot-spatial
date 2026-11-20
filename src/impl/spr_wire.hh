@@ -110,7 +110,7 @@ struct LayerDef {
     int32_t     unknown;
 };
 
-// Order = SprLayer ids 1..11.
+// Order = SprLayer ids 1..13.
 inline const LayerDef kLayers[] = {
     {1,  "observed",       1, 1.0f,   0.0f, 255},
     {2,  "class",          1, 1.0f,   0.0f, 0},
@@ -123,6 +123,8 @@ inline const LayerDef kLayers[] = {
     {9,  "step",           2, 0.01f,  0.0f, -128},     // cm -> m
     {10, "surface",        1, 1.0f,   0.0f, 0},
     {11, "roughness",      1, 0.001f, 0.0f, 255},      // mm -> m
+    {12, "ground_use",     1, 1.0f,   0.0f, 0},        // SprGroundUse: what the ground is FOR (M1)
+    {13, "ground_use_conf", 1, 1.0f / 255.0f, 0.0f, 0}, // 129..255 image (majority share), 128 map, 0 unknown
 };
 
 inline const LayerDef* layer_def(uint32_t layer) {

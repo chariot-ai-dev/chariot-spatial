@@ -8,7 +8,8 @@
 //   T0  version 0.0, core layers only                     -> accepted (today's frame; must keep passing)
 //   T1  version 0.1 (minor 1)                             -> accepted (P1)
 //   T1b version 1.0 (major 1)                             -> REFUSED (P1: a major is a new contract)
-//   T2  + core id 12 (elevation_spread, U8)               -> accepted, own layers bit-identical (P2)
+//   T2  + core id 14 (a future core layer, U8)            -> accepted, own layers bit-identical (P2)
+//       (was 12 until M1 defined 12 = ground_use, 13 = ground_use_conf)
 //   T3  + extension id 130, U8 x 3 channels               -> accepted (P2 + P3: channels - 1 in dtype's high byte)
 //   T4  + feature id 200, F16 x 16 channels, AUX part     -> accepted (P5: a second chunk paired by seq)
 //   T5  class value 14 on some cells                      -> accepted; conservative_class(14) == OTHER_OBSTACLE (P6)
@@ -184,10 +185,10 @@ int main() {
         EXPECT(!verdict(f).empty(), "T1b major 1 accepted (P1: a major is a new contract)");
     }
     {
-        auto f = build(V01, {{12, 1, 255, 3}});
+        auto f = build(V01, {{14, 1, 255, 3}});
         frame::View v;
         const auto e = verdict(f, &v);
-        EXPECT(e.empty(), "T2 unknown core id 12 refused (P2): %s", e.c_str());
+        EXPECT(e.empty(), "T2 unknown core id 14 refused (P2): %s", e.c_str());
         EXPECT(e.empty() && own_layers_identical(v), "T2 own layers changed by an unknown core layer");
     }
     {
