@@ -413,6 +413,28 @@ chariot; the source is percept `docs/STEREO-RANGE.md`.
 - Default OFF: no producer publishes it unless configured, and the frame, its layers and the car profile are
   unchanged.
 
+**Producers and the record (2026-11-22):**
+- GT: `SprTruth` with `range_gt` (per mover / static object the nearest visible truth point; `spr_seq` tied).
+- STEREO: `SprStereo` (`enabled`), on a rectified, synchronised pair `/<in_prefix>/<left>` + `<right>` (BGR8, one
+  frame_id; the SIL's SimTick rig_stereo 'front'). The library is `src/impl/spr_stereo.{hh,cc}`, the C++ port of
+  percept's oracle (`teacher/stereo_range.py`):
+  - three SGBM passes with scale consensus, a texture gate and a physical gate;
+  - obstacle points above a contact band and on surfaces steeper than 37 deg;
+  - clusters on the 0.10 m grid, one observation per cluster (its supported nearest point), `var_range` = the matching
+    sigma + 2 cm sampling.
+  - Sets are not tied (`spr_seq` 0); `stamp_ns` = the left image's.
+  - Real time first: of the complete pairs waiting, the newest is processed, older ones are counted as dropped.
+  - OpenCV (core, imgproc, calib3d) from the system: carla_ws `setup/00-apt.sh`.
+- The RECORD: `SprRecorder`'s `range_in` writes every set it receives (any source) to `<out_dir>/range.jsonl`, one
+  line per set (a set that breaks the contract is counted, not written). percept's referee scores it per object:
+  `teacher/stereo_range.py eval <rig> --obs-in <out_dir>/range.jsonl`.
+- Tests: `spr_stereo_test` (a ray-traced textured box on a textured floor: one observation at the face's nearest
+  point within its 3 sigma at 0.84 / 2.64 / 5.64 m, none from the floor alone); `test/stereo_replay.sh <rig>` (the
+  recorded pair replayed through SprStereo and the recorder).
+- Measured on chariot's M0-1 stereo recording (208 pairs), offline, live and against the oracle alike: per object
+  median |err| 2.1 / 2.7 / 2.8 cm at 0.5-2 / 2-4 / 4-8 m, NEES mean 0.94 / 1.21 / 0.96, 11 phantom clusters within
+  8 m; 52 ms matching per pair on taycann's CPU, left image arrival -> set published 68 ms mean (max 102 ms).
+
 ### 2.5 The ego's own terrain reading
 
 What the vehicle feels, which is exact where the cameras are weakest: pitch and roll from the IMU (the slope
