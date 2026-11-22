@@ -415,6 +415,10 @@ chariot; the source is percept `docs/STEREO-RANGE.md`.
 
 **Producers and the record (2026-11-22):**
 - GT: `SprTruth` with `range_gt` (per mover / static object the nearest visible truth point; `spr_seq` tied).
+- MONO: the same `SprTruth` with `range_gt` and `source = perception` (the network's predicted depth + class images
+  from SprPerceptFront, and that frame's own objects, so `object_id` = the perception frame's): `RANGE_MONO`,
+  `sensor` = the camera, `var_range` = (`mono_sigma` · range)² (default 0.25: teacher_p100's AbsRel 0.19-0.33),
+  `var_bearing` = (1 px / f)², `confidence` = the object's `exist_conf`, sector unset.
 - STEREO: `SprStereo` (`enabled`), on a rectified, synchronised pair `/<in_prefix>/<left>` + `<right>` (BGR8, one
   frame_id; the SIL's SimTick rig_stereo 'front'). The library is `src/impl/spr_stereo.{hh,cc}`, the C++ port of
   percept's oracle (`teacher/stereo_range.py`):
