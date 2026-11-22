@@ -382,6 +382,37 @@ LibCarla's own parser, offline.
 Per mover: class, pose and velocity in `base_link` with a 3 x 3 covariance of position and heading, the
 footprint box, the producer's track id. The former `/world/movers` (`nina_msgs/MoverArray`) is this list.
 
+### 2.4b Range observations: a separate channel per source (branch stereo-range, 2026-11-22)
+
+The user's rules (pascal on s-05960f13), binding:
+- The producer does NOT fuse stereo into the grid and does NOT overwrite the mono range. It PUBLISHES range
+  measurements with their source and confidence; the consumers decide.
+- The planner's tracker and the semantic world's filters each keep their own filter on this channel.
+
+The record: `SprRangeSet` on `SprRangeFeed`, next to the frame and the movers. The layout was agreed by percept +
+chariot; the source is percept `docs/STEREO-RANGE.md`.
+- One set = one producer's observations of one capture, ONE source:
+  - `RANGE_GT` (SprTruth only);
+  - `RANGE_MONO` (a network's depth head);
+  - `RANGE_STEREO` (a pair's disparity);
+  - `RANGE_UNSET` = 0 is never valid, so an unset field cannot read as truth.
+- One sender instance per producer.
+- One `SprRangeObs` = one point in `base_link`: the ray's origin and the measured point (for an object, the nearest
+  visible point of its near face), `range_m` along the ray, `var_range` (m²) and `var_bearing` (rad² per axis across
+  the ray) as SprMover's SI variances, `confidence` 0..255 as a separate existence weight, the `sector` relative to
+  the stereo overlap, `pair_dt_us` and `flags` (gyro / translation-corrected / near limit / rolling shutter: the
+  real rig's; 0 in the synchronised SIL), and `filled` (P7).
+- `object_id` is set only by the producer that made that object (GT, MONO). STEREO leaves it 0, and its clusters
+  carry `track_hint`. The stereo producer never reads the frame; association is the consumer's.
+- `spr_seq` ties a set to a frame when its producer owns the frame, else 0. Consumers pair by `stamp_ns`.
+- Cap: 128 observations per set (nanopb max 12.7 KB, a separate message: the frame header's budget is untouched).
+- The checker (`src/impl/spr_range.hh`, `bazel test //src/impl:spr_range_test`) enforces:
+  - one source per set, no `RANGE_UNSET`, the enum ranges;
+  - |p - o| = `range_m` within 1 cm, finite values, variances ≥ 0;
+  - GT variances 0; STEREO `object_id` 0; `pair_dt_us` only on STEREO.
+- Default OFF: no producer publishes it unless configured, and the frame, its layers and the car profile are
+  unchanged.
+
 ### 2.5 The ego's own terrain reading
 
 What the vehicle feels, which is exact where the cameras are weakest: pitch and roll from the IMU (the slope
