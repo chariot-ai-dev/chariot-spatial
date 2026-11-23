@@ -110,7 +110,7 @@ struct LayerDef {
     int32_t     unknown;
 };
 
-// Order = SprLayer ids 1..16.
+// Order = SprLayer ids 1..18.
 inline const LayerDef kLayers[] = {
     {1,  "observed",       1, 1.0f,   0.0f, 255},
     {2,  "class",          1, 1.0f,   0.0f, 0},
@@ -130,6 +130,9 @@ inline const LayerDef kLayers[] = {
                                                        //   cell = filled by the footprint splat only)
     {15, "sigma_z",        1, 0.01f,  0.0f, 255},      // cm: the direct points' z spread + the model's range sigma on z
     {16, "cams",           1, 1.0f,   0.0f, 0},        // bit set of the cameras that gave direct points (bit i = cam i)
+    // the terrain memory's (SprTerrain):
+    {17, "elev_sigma",     1, 0.01f,  0.0f, 255},      // cm: the fused elevation's sigma (with the mono bias floor)
+    {18, "age",            1, 0.1f,   0.0f, 255},      // 0.1 s since last seen (255: 25.5 s or more / never)
 };
 
 inline const LayerDef* layer_def(uint32_t layer) {

@@ -181,6 +181,19 @@ HYBRID (SprTruth `hybrid_ground`, source = perception only; a SIL workaround, no
 drop, ramp) takes the truth's layers, a perception obstacle keeps its class and band on the truth's ground
 elevation, every other cell stays the perception's (`truth::merge_hybrid`). The range channel stays the perception's.
 
+THE TERRAIN MEMORY (SprTerrain; metis-worlds design/TERRAIN-MEMORY.md v2; `impl/spr_terrain.hh`, the C++ port of the
+numpy reference semantic_world/terrain.py, cell-for-cell identical on chair replays: percept tools/terrain_parity.py).
+It fuses the perception's frames (SprFrameFeed + the chunk from spr_truth.frame / spr_replayer.replay /
+spr_meteor.grid) over time on the odometry frame. Odometry = contracts EgoState matched on `sim_ns` to the frame's
+stamp (one clock in the SIL), interpolated; `base_dx` = base_link ahead of EgoState's point (the chair: 1.386 m, the
+rear axle -> the actor origin). Per input frame the FUSED grid goes out as its own SPR frame: SprFusedFeed (SprFused
+= the SprFrameHeader + in_seq, kerb_cells, objects, update_ms, odometer_m; a separate feed so SprFrameFeed's pairers
+never see it) + RDS `spr_terrain.fused`, layers observed, class, class_conf, height_band, elevation, elevation_conf,
+step, 17 `elev_sigma` (u8 cm, the fused sigma incl. the mono bias floor, 255 none), 18 `age` (u8 0.1 s since seen,
+255 = 25.5 s+ / never). KERB there comes from the fused elevation only (a step above max(0.10 m, 2 sigma, the bias
+floor) with consistent floor on both sides). The car does not start it. test/rig_replay.sh `TERRAIN=1`: the node on
+a rig replay (wc_m0_1_box: 199 / 199 frames fused, odometer 4.2 m, 23 ms a frame on truth frames).
+
 "Holes, bumps, unknown objects to pass around" are these layers read together: a hole is `step` < 0, a bump
 is `step` > 0 with `class` floor or road, an unknown object is `class` other obstacle with a `height_band`.
 
