@@ -170,6 +170,17 @@ also needs |step| >= `step_min_m` 0.10 m, an 8-connected KERB group of >= `kerb_
 consecutive frames (within 3 cells): a mono floor residual of 4-7 cm is not a kerb (the chair no-start, 2026-11-23).
 Cells that fail go back to FLOOR, their `step` kept. Truth: off (all three params < 0 = by source).
 
+On a perception the scatter lift's FOOTPRINT SPLAT (SprTruth `splat`, by source: perception on) fills, for a ground
+point, the cells its pixel covers on the ground, but only cells no direct point reached. For the terrain memory
+(design TERRAIN-MEMORY.md) SprTruth `memory_layers` adds layers 14 `points` (the cell's DIRECT points, u8; 0 on an
+observed cell = splat-only), 15 `sigma_z` (u8 cm: the direct points' z spread + the model's range sigma on z, 255 =
+none), 16 `cams` (u8 bit set of the cameras, rig order); off: the chunk is unchanged.
+
+HYBRID (SprTruth `hybrid_ground`, source = perception only; a SIL workaround, not a product mode): the truth rig
+(`/<hybrid_prefix>/dep_*, sem_*`) of the same capture is rendered too; a cell the truth calls ground (floor, kerb,
+drop, ramp) takes the truth's layers, a perception obstacle keeps its class and band on the truth's ground
+elevation, every other cell stays the perception's (`truth::merge_hybrid`). The range channel stays the perception's.
+
 "Holes, bumps, unknown objects to pass around" are these layers read together: a hole is `step` < 0, a bump
 is `step` > 0 with `class` floor or road, an unknown object is `class` other obstacle with a `height_band`.
 
