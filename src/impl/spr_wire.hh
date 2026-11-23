@@ -110,7 +110,7 @@ struct LayerDef {
     int32_t     unknown;
 };
 
-// Order = SprLayer ids 1..13.
+// Order = SprLayer ids 1..16.
 inline const LayerDef kLayers[] = {
     {1,  "observed",       1, 1.0f,   0.0f, 255},
     {2,  "class",          1, 1.0f,   0.0f, 0},
@@ -125,6 +125,11 @@ inline const LayerDef kLayers[] = {
     {11, "roughness",      1, 0.001f, 0.0f, 255},      // mm -> m
     {12, "ground_use",     1, 1.0f,   0.0f, 0},        // SprGroundUse: what the ground is FOR (M1)
     {13, "ground_use_conf", 1, 1.0f / 255.0f, 0.0f, 0}, // 129..255 image (majority share), 128 map, 0 unknown
+    // the terrain memory's inputs (SprTruth memory_layers; design/TERRAIN-MEMORY.md §8), off by default:
+    {14, "points",         1, 1.0f,   0.0f, 0},        // the cell's DIRECT points (saturating 255; 0 on an observed
+                                                       //   cell = filled by the footprint splat only)
+    {15, "sigma_z",        1, 0.01f,  0.0f, 255},      // cm: the direct points' z spread + the model's range sigma on z
+    {16, "cams",           1, 1.0f,   0.0f, 0},        // bit set of the cameras that gave direct points (bit i = cam i)
 };
 
 inline const LayerDef* layer_def(uint32_t layer) {

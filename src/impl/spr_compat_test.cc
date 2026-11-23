@@ -185,10 +185,10 @@ int main() {
         EXPECT(!verdict(f).empty(), "T1b major 1 accepted (P1: a major is a new contract)");
     }
     {
-        auto f = build(V01, {{14, 1, 255, 3}});
+        auto f = build(V01, {{20, 1, 255, 3}});   // 14-16: the terrain memory layers; 20 still unassigned
         frame::View v;
         const auto e = verdict(f, &v);
-        EXPECT(e.empty(), "T2 unknown core id 14 refused (P2): %s", e.c_str());
+        EXPECT(e.empty(), "T2 unknown core id 20 refused (P2): %s", e.c_str());
         EXPECT(e.empty() && own_layers_identical(v), "T2 own layers changed by an unknown core layer");
     }
     {
