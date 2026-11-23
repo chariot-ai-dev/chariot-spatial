@@ -165,6 +165,11 @@ refuses a frame that lacks them.
 | `ground_use_conf` | uint8 | how sure and from where: 129-255 = from the image (255 x the majority's share: a mixed cell at a kerb line reads low), 128 = map-derived, 0 = unknown | 0 | with `ground_use` |
 | `roughness` | uint8, mm rms | short-wave unevenness (cobbles, roots) | 255 | optional |
 
+The `class` KERB (2) is a floor cell at a step of 6-35 cm. On a perception (SprTruth `source = perception`) it
+also needs |step| >= `step_min_m` 0.10 m, an 8-connected KERB group of >= `kerb_min_cells` 3 and `kerb_frames` 2
+consecutive frames (within 3 cells): a mono floor residual of 4-7 cm is not a kerb (the chair no-start, 2026-11-23).
+Cells that fail go back to FLOOR, their `step` kept. Truth: off (all three params < 0 = by source).
+
 "Holes, bumps, unknown objects to pass around" are these layers read together: a hole is `step` < 0, a bump
 is `step` > 0 with `class` floor or road, an unknown object is `class` other obstacle with a `height_band`.
 
