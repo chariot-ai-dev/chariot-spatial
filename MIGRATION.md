@@ -37,4 +37,8 @@ Format: [chariot-docs migration](https://github.com/chariot-ai-dev/chariot-docs/
   - **G3:** calibration identity.
 
 ## Evidence
-- Run record: added on review (chariot-testing `runs/`).
+- Run record (chariot-tester, fresh clones of master `99e1d04`): [chariot-testing runs/2026-12-28-chariot-99e1d04-spatial-scope.md](https://github.com/chariot-ai-dev/chariot-testing/blob/9b05e5dad367c9bf915f3243dd9ec870e94a1181/runs/2026-12-28-chariot-99e1d04-spatial-scope.md).
+  - VT-01 PASS for spatial-scope (59 nodes, 71 edges) and contracts-scope (79/89).
+  - Hermetic cold check (no home or system rc, no caches): `@chariot_spatial//test:all` 5/5 PASS.
+  - VT-02 PASS, with 3 GAPs open.
+  - The negative control, repeated on an overlay build, fails exactly U2, F1 and F2.
