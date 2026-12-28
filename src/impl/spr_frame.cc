@@ -1,0 +1,225 @@
+// spr_frame.cc — View, contract check and pairing for SPR frames (HAND-OWNED).
+
+#include "impl/spr_frame.hh"
+
+#include <cmath>
+#include <cstring>
+
+namespace ara::spr::frame {
+
+using namespace ::ara::spr::wire;
+
+std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) {
+    if (!h.has_grid) return "header without grid";
+    const auto& g = h.grid;
+    v = View{};
+    v.width = g.width;
+    v.height = g.height;
+    const uint32_t cells = g.width * g.height;
+    uint32_t n_layers = 0, total = 0;
+    for (const auto& part : parts) {
+        const auto* base = static_cast<const uint8_t*>(part.c.data);
+        const auto* ch = reinterpret_cast<const SprChunkHeader*>(base);
+        if (ch->magic != kMagic) return "chunk magic";
+        if (version_major(ch->version) != kMajor)                       // P1: any minor of our major
+            return "chunk version major " + std::to_string(version_major(ch->version));
+        if (ch->seq != h.seq || ch->stamp_ns != h.stamp_ns) return "chunk seq/stamp != header";
+        if (ch->width != g.width || ch->height != g.height || ch->profile != (uint32_t)h.profile)
+            return "chunk grid != header grid";
+        if (ch->n_layers > kMaxLayers) return "chunk layer table too long";
+        n_layers += ch->n_layers;
+        total += ch->total_bytes;
+        const auto* tab = reinterpret_cast<const SprChunkLayer*>(ch + 1);
+        for (uint32_t j = 0; j < ch->n_layers; ++j) {
+            const auto& T = tab[j];
+            const std::string lid = "layer " + std::to_string(T.layer);
+            // ---- STRUCTURE: every entry, known or not (the table describes itself; SPR-EXTENSIONS P2)
+            const system_spr_SprLayerDesc* L = nullptr;
+            for (pb_size_t k = 0; k < h.layers_count; ++k)
+                if ((uint32_t)h.layers[k].layer == T.layer) L = &h.layers[k];
+            if (!L) return "chunk carries " + lid + " the header lacks";
+            if (T.dtype != (uint32_t)L->dtype || T.offset_bytes != L->offset_bytes ||
+                T.size_bytes != L->size_bytes || T.unknown != L->unknown)
+                return lid + " table entry != header";
+            if (T.layer == 0 || T.layer > kMaxLayerId) return lid + " id outside 1..255";
+            if (T.offset_bytes % kAlign) return lid + " offset not aligned";
+            if (T.offset_bytes < table_bytes(ch->n_layers) || T.size_bytes > ch->total_bytes ||
+                T.offset_bytes > ch->total_bytes - T.size_bytes)
+                return lid + " outside its chunk";
+            const uint32_t chans = dtype_channels(T.dtype), es = dtype_size(T.dtype);
+            if (es && T.size_bytes != (chans == 1 ? cells * es : chans * align_up(cells * es)))
+                return lid + " size";
+            if (v.plane[T.layer]) return lid + " twice";
+            // ---- the SPEC: only for ids this reader knows; an unknown id is skipped (kept in the View, unread)
+            if (const auto* d = layer_def(T.layer)) {
+                if (chans != 1 || d->dtype != dtype_base(T.dtype) || d->unknown != T.unknown)
+                    return lid + " dtype/unknown not the spec's";
+            }
+            v.plane[T.layer] = base + T.offset_bytes;
+            v.dtype[T.layer] = dtype_base(T.dtype);
+            v.channels[T.layer] = chans;
+            v.unknown[T.layer] = T.unknown;
+        }
+    }
+    if (n_layers != h.layers_count)
+        return "chunks carry " + std::to_string(n_layers) + " layers, header " +
+               std::to_string(h.layers_count);
+    if (total != h.chunk_bytes)
+        return "chunk bytes " + std::to_string(total) + " vs header " + std::to_string(h.chunk_bytes);
+    return "";
+}
+
+uint32_t conservative_class(uint32_t raw) {
+    return raw <= kMaxKnownClass ? raw : static_cast<uint32_t>(system_spr_SprClass_SprClass_OTHER_OBSTACLE);
+}
+
+std::string check(const Header& h, const View& v, const std::vector<uint32_t>& required) {
+    if (version_major(h.version) != kMajor)                             // P1: any minor of our major
+        return "header version major " + std::to_string(version_major(h.version)) + " (minor " +
+               std::to_string(version_minor(h.version)) + ")";
+    const auto& g = h.grid;
+    if (h.profile == system_spr_SprProfile_SprProfile_WC) {
+        if (g.width != 160 || g.height != 160 || std::fabs(g.resolution_m - 0.10f) > 1e-6f)
+            return "wc grid is not 160x160 at 0.10 m";
+    } else if (h.profile == system_spr_SprProfile_SprProfile_ROAD) {
+        if (g.width != 200 || g.height != 200 || std::fabs(g.resolution_m - 0.40f) > 1e-6f)
+            return "road grid is not 200x200 at 0.40 m";
+    } else {
+        return "unknown profile " + std::to_string(h.profile);
+    }
+    for (uint32_t req : required)
+        if (!v.has(req)) return "required layer " + std::to_string(req) + " absent";
+    if (!v.has(1)) return "no observed layer";
+    // movers and objects (SPR.md 2.3, 2.4): counted, finite, real boxes, classes that move
+    if (h.n_movers != h.movers_count || h.n_objects != h.objects_count) return "n_movers/n_objects != the lists";
+    for (pb_size_t i = 0; i < h.movers_count; ++i) {
+        const auto& m = h.movers[i];
+        if (!std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(m.yaw) || !std::isfinite(m.vx) ||
+            !std::isfinite(m.vy) || !(m.half_x > 0) || !(m.half_y > 0) || !(m.half_z > 0) || m.var_x < 0 ||
+            m.var_y < 0 || m.var_yaw < 0)
+            return "mover " + std::to_string(m.id) + " not a finite box with variances >= 0";
+        // a mover's class: a KNOWN class that does not move is refused; an unknown value (a later minor's) is a
+        // moving obstacle (P6), accepted
+        if ((uint32_t)m.cls <= kMaxKnownClass && m.cls != system_spr_SprClass_SprClass_PERSON &&
+            m.cls != system_spr_SprClass_SprClass_VEHICLE && m.cls != system_spr_SprClass_SprClass_MOBILITY)
+            return "mover " + std::to_string(m.id) + " of class " + std::to_string(m.cls);
+    }
+    for (pb_size_t i = 0; i < h.objects_count; ++i) {
+        const auto& o = h.objects[i];
+        if (!std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.yaw) || !(o.half_x > 0) ||
+            !(o.half_y > 0) || o.height < 0 || o.class_conf > 255 || o.exist_conf > 255)
+            return "object " + std::to_string(o.id) + " not a finite box";
+    }
+    // unknown: an unseen cell (observed == 255) carries every layer's unknown;
+    // a seen cell carries unknown only where its confidence is 0 (SPR.md §8)
+    const uint8_t* obs = v.plane[1];
+    const uint32_t cells = v.cells();
+    for (uint32_t id = 2; id <= 11; ++id) {
+        if (!v.has(id)) continue;
+        // a confidence layer's 0 IS its statement ("no confidence"), on any cell
+        const bool is_conf = id == 3 || id == 6;
+        const uint32_t cid = conf_layer_of(id);
+        const uint8_t* conf = cid && v.has(cid) ? v.plane[cid] : nullptr;
+        for (uint32_t i = 0; i < cells; ++i) {
+            const bool unseen = obs[i] == 255;
+            const bool unk = v.at(id, i) == v.unknown[id];
+            if (unseen && !unk)
+                return "layer " + std::to_string(id) + " has a value on unseen cell " +
+                       std::to_string(i);
+            if (!unseen && unk && !is_conf && !(conf && conf[i] == 0))
+                return "layer " + std::to_string(id) + " unknown on seen cell " +
+                       std::to_string(i) + " without zero confidence";
+        }
+    }
+    return "";
+}
+
+std::string check_frame(const Header& h, const std::vector<Part>& parts, View* out) {
+    View v;
+    std::string err = make_view(h, parts, v);
+    if (err.empty()) err = check(h, v);
+    if (out) *out = v;
+    return err;
+}
+
+// ---- Pairer -------------------------------------------------------------------
+
+void Pairer::on_header(const Header& h) {
+    ++st_.headers;
+    if (last_hdr_seq_ && h.seq != last_hdr_seq_ + 1)
+        st_.header_gaps += h.seq > last_hdr_seq_ ? h.seq - last_hdr_seq_ - 1 : 1;
+    last_hdr_seq_ = h.seq;
+    headers_[h.seq] = h;
+}
+
+bool Pairer::on_chunk(size_t stream, const ::ara::rds::Chunk& c) {
+    Part p{c, stream, 0};
+    const auto* ch = static_cast<const SprChunkHeader*>(c.data);
+    if (!ch || ch->magic != kMagic) {
+        ++st_.bad_chunks;
+        st_.last_error = "a chunk without the SPR magic";
+        release_(p);
+        return false;
+    }
+    // ara::rds Take gives Chunk.size == 0: the chunk's own header says its size
+    p.c.size = ch->total_bytes;
+    p.n_layers = ch->n_layers;
+    ++st_.chunks;
+    if (stream >= last_chunk_seq_.size()) last_chunk_seq_.resize(stream + 1, 0);
+    uint64_t& last = last_chunk_seq_[stream];
+    if (last && ch->seq != last + 1) st_.chunk_gaps += ch->seq > last ? ch->seq - last - 1 : 1;
+    last = ch->seq;
+    parts_[ch->seq].push_back(p);
+    return true;
+}
+
+void Pairer::pump(uint64_t now, const OnFrame& f) {
+    for (auto it = headers_.begin(); it != headers_.end();) {
+        const Header& h = it->second;
+        auto pt = parts_.find(it->first);
+        uint32_t have = 0;
+        if (pt != parts_.end())
+            for (const auto& p : pt->second) have += p.n_layers;
+        if (have < h.layers_count) {
+            if (now > h.pub_ns + stale_ns_) {
+                ++st_.unpaired;
+                st_.last_error = "header seq " + std::to_string(it->first) + " lost its chunk(s)";
+                if (pt != parts_.end()) {
+                    for (auto& p : pt->second) release_(p);
+                    parts_.erase(pt);
+                }
+                it = headers_.erase(it);
+            } else {
+                ++it;
+            }
+            continue;
+        }
+        ++st_.paired;
+        if (h.stamp_ns <= last_stamp_) ++st_.stamp_regress;
+        last_stamp_ = h.stamp_ns;
+        f(h, pt->second);
+        for (auto& p : pt->second) release_(p);
+        parts_.erase(pt);
+        it = headers_.erase(it);
+    }
+    for (auto pt = parts_.begin(); pt != parts_.end();) {
+        const auto* ch = static_cast<const SprChunkHeader*>(pt->second.front().c.data);
+        if (now > ch->pub_ns + stale_ns_) {
+            ++st_.unpaired;
+            st_.last_error = "chunk seq " + std::to_string(pt->first) + " lost its header";
+            for (auto& p : pt->second) release_(p);
+            pt = parts_.erase(pt);
+        } else {
+            ++pt;
+        }
+    }
+}
+
+void Pairer::clear() {
+    for (auto& [seq, v] : parts_)
+        for (auto& p : v) release_(p);
+    parts_.clear();
+    headers_.clear();
+}
+
+}  // namespace ara::spr::frame
