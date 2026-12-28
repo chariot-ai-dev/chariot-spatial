@@ -45,6 +45,10 @@ Format: [chariot-docs migration](https://github.com/chariot-ai-dev/chariot-docs/
   - nanopb decodes those values into C++ enum-typed fields. Holding a value outside the enum's range there is undefined behaviour in C++, and UBSan's enum check (`-fsanitize=enum`) reports it in these tests.
   - The conservative reading should read the raw integer. That belongs to the schema and the codegen (chariot-contracts, artheia), not to this step.
 
+## 2026-12-29: P10 from spr perception-ext 39436fe
+
+The branch's three commits were rebased on 5dd0c62. Its two `docs/SPR-EXTENSIONS.md` §6 commits and the test part of the P10 commit are here: `test/spr_compat_test.cc` T8 (an old reader accepts an object carrying every P10 field) and T9 (every P10 value round-trips). The schema is in chariot-contracts 78eeec1. The original author is kept. All 7 tests pass with both repos overlaid on master 2f76334. The P10 encoded header is 245 B, against a static max of 14,197 B.
+
 ## Follow-ups owned here
 
 - **Node migration (SprConsumer, SprTerrain):** the RDS adapter converts `ara::rds::Chunk` ↔ `ChunkRef`. It must
