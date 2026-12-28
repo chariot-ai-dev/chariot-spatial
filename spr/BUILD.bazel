@@ -16,6 +16,7 @@ cc_library(
 )
 
 # View: a frame's planes through its header and chunk(s); Pairer: header and chunk joined by seq.
+# No transport dependency: a node maps its transport's chunk to ChunkRef (spr_frame.hh).
 cc_library(
     name = "spr_frame",
     hdrs = ["spr_frame.hh"],
@@ -23,9 +24,9 @@ cc_library(
     include_prefix = "spr",
     copts = COPTS,
     deps = [
+        ":spr_grid",
         ":spr_wire",
         "@chariot_contracts//proto/system/spr:spr_proto",
-        "@pero_theia//services/rds/transport:rds",
     ],
 )
 

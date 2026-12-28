@@ -11,6 +11,7 @@ using namespace ::ara::spr::wire;
 
 std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) {
     if (!h.has_grid) return "header without grid";
+    if (!grid::valid(h.grid)) return "header grid not finite (resolution > 0, finite origin, size > 0)";
     const auto& g = h.grid;
     v = View{};
     v.width = g.width;
@@ -78,6 +79,7 @@ uint32_t conservative_class(uint32_t raw) {
 }
 
 std::string check(const Header& h, const View& v, const std::vector<uint32_t>& required) {
+    if (!h.has_grid || !grid::valid(h.grid)) return "header grid not finite (resolution > 0, finite origin, size > 0)";
     if (version_major(h.version) != kMajor)                             // P1: any minor of our major
         return "header version major " + std::to_string(version_major(h.version)) + " (minor " +
                std::to_string(version_minor(h.version)) + ")";
@@ -156,7 +158,7 @@ void Pairer::on_header(const Header& h) {
     headers_[h.seq] = h;
 }
 
-bool Pairer::on_chunk(size_t stream, const ::ara::rds::Chunk& c) {
+bool Pairer::on_chunk(size_t stream, const ChunkRef& c) {
     Part p{c, stream, 0};
     const auto* ch = static_cast<const SprChunkHeader*>(c.data);
     if (!ch || ch->magic != kMagic) {
@@ -165,7 +167,7 @@ bool Pairer::on_chunk(size_t stream, const ::ara::rds::Chunk& c) {
         release_(p);
         return false;
     }
-    // ara::rds Take gives Chunk.size == 0: the chunk's own header says its size
+    // ara::rds Take gives a size of 0: the chunk's own header says its size
     p.c.size = ch->total_bytes;
     p.n_layers = ch->n_layers;
     ++st_.chunks;

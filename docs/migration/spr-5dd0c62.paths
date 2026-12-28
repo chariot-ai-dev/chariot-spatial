@@ -1,0 +1,12 @@
+src/impl/spr_wire.hh
+src/impl/spr_frame.hh
+src/impl/spr_frame.cc
+src/impl/spr_range.hh
+src/impl/spr_terrain.hh
+src/impl/spr_terrain.cc
+src/impl/spr_frame_test.cc
+src/impl/spr_compat_test.cc
+src/impl/spr_range_test.cc
+src/impl/spr_terrain_test.cc
+docs/SPR.md
+docs/SPR-EXTENSIONS.md

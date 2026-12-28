@@ -13,8 +13,8 @@
 
 #pragma once
 
-#include "ara/rds/raw_data_stream.h"
 #include "spr/spr_wire.hh"
+#include "spr/spr_grid.hh"
 #include "system/spr/spr.pb.h"
 
 #include <cstdint>
@@ -28,9 +28,20 @@ namespace ara::spr::frame {
 
 using Header = system_spr_SprFrameHeader;
 
-// One RDS chunk of a frame, still held from its reader.
+// A chunk as the transport handed it over: its bytes and an opaque handle the transport needs to take it back.
+// The library never touches the transport. A node maps its transport's chunk to this and back: for ara::rds,
+// {c.data, c.size, c.handle}, and the Release callback rebuilds the ara::rds::Chunk from it. Keeping the
+// transport out keeps this library pure (no RDS, no iceoryx in its build or its tests).
+struct ChunkRef {
+    void*    data = nullptr;
+    uint32_t size = 0;
+    void*    handle = nullptr;   // the transport's, opaque here
+    bool     valid() const { return data != nullptr; }
+};
+
+// One chunk of a frame, still held from its reader.
 struct Part {
-    ::ara::rds::Chunk c;
+    ChunkRef c;
     size_t   stream = 0;     // which reader it came from (the caller's index)
     uint32_t n_layers = 0;
 };
@@ -101,7 +112,7 @@ public:
     void on_header(const Header& h);
     // Takes ownership of the chunk (released after its frame, or when stale).
     // Returns false (and releases it) if it is not an SPR chunk.
-    bool on_chunk(size_t stream, const ::ara::rds::Chunk& c);
+    bool on_chunk(size_t stream, const ChunkRef& c);
     // Hand every complete frame to `f` (in seq order), then release its parts;
     // age out halves older than stale_ns.
     void pump(uint64_t now_ns, const OnFrame& f);

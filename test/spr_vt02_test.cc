@@ -10,15 +10,23 @@
 //   C   clock / identity  chunk stamp != header stamp; chunk seq != header seq -> refused
 //   P   profile           unset; WC profile with the road grid                -> refused
 //   K   unknown rule      a value on an unseen cell                           -> refused
-//   S   source mode       SIM_TRUTH / REPLAY / a value past the enum          -> accepted, source passed on unchanged
-//                         (the consuming decision belongs to the motion policy, CH-DES-001; recorded, not refused)
+//   N   invalid grid      header and chunk AGREE on an infinite or NaN origin, or a zero, negative, NaN or
+//                         infinite resolution                                 -> refused
+//   T   the conversions   cell_center / cell_of on an invalid grid, a NaN point, an overflowing origin -> false
+//   S   source mode       SIM_TRUTH / REPLAY / a value past the enum: the LIBRARY accepts the frame and passes
+//                         the source on unchanged. That is not downstream admission: whether a consumer may act
+//                         on such a frame is the motion policy's decision (CH-DES-001), not tested here.
 //
-// GAP cases: the schema carries no field for the condition, so the consumer CANNOT tell the incompatible frame
-// from a valid one. Each GAP asserts that the frame is accepted, and prints GAP. When the schema gains the
-// field, the GAP case fails, and it becomes a refusal case.
-//   G1  frame semantics   a grid whose origin numbers are ENU, not base_link (no frame id in the header)
-//   G2  clock epoch       stamp_ns in simulation time instead of CLOCK_REALTIME (no epoch in the header)
-//   G3  calibration       a frame made with another camera calibration (no calibration identity)
+// Open items (VT-02 is NOT complete for SPR; CH-VV-001):
+//   INCOMPATIBLE ACCEPTED  an incompatible fixture exists and the library accepts it, because the schema has no
+//                          field to carry the difference. Observed and printed, NOT asserted: accepting it is a
+//                          gap, never a product invariant.
+//     G1  frame semantics: origin numbers in ENU, not base_link (no frame id in the header)
+//     G2  clock epoch: stamp_ns in simulation time, not CLOCK_REALTIME (no epoch in the header)
+//   NOT EXERCISED          no fixture can express the condition yet.
+//     G3  calibration identity (nothing in the schema to change)
+// When the contract gains a field for one of these, add an explicit refusal case for it here. Nothing in this file
+// fails by itself when the schema changes.
 #include "spr/spr_frame.hh"
 #include "spr/spr_grid.hh"
 #include "spr/spr_wire.hh"
@@ -27,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -46,7 +55,7 @@ int failures = 0, gaps = 0;
     } while (0)
 
 // The WC profile (SPR.md): 160 x 160 at 0.10 m, centred on base_link.
-constexpr uint32_t W = 160, H = 160, CELLS = W * H;
+constexpr uint32_t W = 160, H = 160;
 constexpr float RES = 0.10f, OX = -7.95f, OY = -7.95f;
 constexpr uint64_t SEQ = 41, STAMP = 1'798'000'000'000'000'000ull;   // CLOCK_REALTIME, late 2026
 constexpr uint32_t L_OBSERVED = 1, L_CLASS = 2, L_STEP = 9;
@@ -63,7 +72,8 @@ struct Frame {
 
 // The producer fixture: observed, class, step. Rows iy >= 150 are unseen (every layer at its unknown); the known
 // cell is a PERSON; the rest is seen floor.
-Frame build() {
+Frame build(uint32_t w = W, uint32_t hh = H) {
+    const uint32_t CELLS = w * hh;
     Frame f;
     auto& h = f.h;
     h.version = wire::kVersion;
@@ -74,8 +84,8 @@ Frame build() {
     h.profile = system_spr_SprProfile_SprProfile_WC;
     h.has_grid = true;
     h.grid.resolution_m = RES;
-    h.grid.width = W;
-    h.grid.height = H;
+    h.grid.width = w;
+    h.grid.height = hh;
     h.grid.origin_x_m = OX;
     h.grid.origin_y_m = OY;
     struct L { uint32_t id, dtype; int32_t unknown; };
@@ -89,8 +99,8 @@ Frame build() {
     ch->seq = SEQ;
     ch->stamp_ns = STAMP;
     ch->profile = (uint32_t)h.profile;
-    ch->width = W;
-    ch->height = H;
+    ch->width = w;
+    ch->height = hh;
     ch->resolution_m = RES;
     ch->origin_x_m = OX;
     ch->origin_y_m = OY;
@@ -111,15 +121,15 @@ Frame build() {
     uint8_t* obs = f.chunk.data() + off[0];
     uint8_t* cls = f.chunk.data() + off[1];
     int8_t* step = reinterpret_cast<int8_t*>(f.chunk.data() + off[2]);
-    for (uint32_t iy = 0; iy < H; ++iy)
-        for (uint32_t ix = 0; ix < W; ++ix) {
-            const uint32_t i = iy * W + ix;
-            const bool unseen = iy >= 150;
+    for (uint32_t iy = 0; iy < hh; ++iy)
+        for (uint32_t ix = 0; ix < w; ++ix) {
+            const uint32_t i = iy * w + ix;
+            const bool unseen = iy >= hh - 10;
             obs[i] = unseen ? UNSEEN : SEEN;
             cls[i] = unseen ? 0 : FLOOR;
             step[i] = unseen ? -128 : 0;
         }
-    cls[KIY * W + KIX] = PERSON;
+    if (KIX < w && KIY < hh) cls[KIY * w + KIX] = PERSON;
     h.chunk_bytes = o;
     frame::Part p;
     p.c.data = f.chunk.data();
@@ -142,11 +152,14 @@ void refused(const char* id, const char* what, Frame f) {
     std::printf("%-3s %-52s -> %s\n", id, what, e.empty() ? "ACCEPTED (wrong)" : ("refused: " + e).c_str());
 }
 
-void gap(const char* id, const char* what, Frame f) {
+// An open item: observed, printed, never asserted.
+int incompatible_accepted = 0;
+void observe(const char* id, const char* what, Frame f) {
     const auto e = verdict(f);
-    EXPECT(e.empty(), "%s %s: the schema carries no field for this, yet it was refused (%s): turn it into a "
-                      "refusal case", id, what, e.c_str());
-    std::printf("%-3s %-52s -> GAP: accepted, the schema cannot carry the difference\n", id, what);
+    if (e.empty()) ++incompatible_accepted;
+    std::printf("%-3s %-52s -> %s\n", id, what,
+                e.empty() ? "OPEN: incompatible frame ACCEPTED (the schema has no field for it)"
+                          : ("refused: " + e + " (a check now covers it: make it a refusal case)").c_str());
     ++gaps;
 }
 
@@ -177,7 +190,7 @@ int main() {
                     KIY, x, y);
         // unknown stays unknown in the consuming library
         uint32_t unknown_ok = 0;
-        for (uint32_t i = 150 * W; i < CELLS; ++i)
+        for (uint32_t i = 150 * W; i < W * H; ++i)
             unknown_ok += v.at(L_OBSERVED, i) == v.unknown[L_OBSERVED] && v.at(L_CLASS, i) == v.unknown[L_CLASS] &&
                           v.at(L_STEP, i) == v.unknown[L_STEP] && v.unknown[L_STEP] == -128;
         EXPECT(unknown_ok == 10 * W, "V5 %u of %u unseen cells read as unknown", unknown_ok, 10 * W);
@@ -186,7 +199,12 @@ int main() {
                     10 * W);
     }
     // ---- D: dimensions
-    { auto f = build(); f.h.grid.width = 159; chunk_of(f)->width = 159; refused("D1", "WC grid 159 wide (header and chunk)", f); }
+    {   // header, chunk and planes all consistently 159 wide: only the WC profile's dimension check can refuse it
+        auto f = build(159, H);
+        const auto e = verdict(f);
+        EXPECT(e.find("wc grid is not 160x160") != std::string::npos, "D1 refused for another reason: %s", e.c_str());
+        std::printf("%-3s %-52s -> %s\n", "D1", "WC grid 159 wide, self-consistent", e.empty() ? "ACCEPTED (wrong)" : ("refused: " + e).c_str());
+    }
     { auto f = build(); chunk_of(f)->height = 159; refused("D2", "chunk height != header height", f); }
     // ---- U: units
     { auto f = build(); f.h.grid.resolution_m = 10.0f; chunk_of(f)->resolution_m = 10.0f; refused("U1", "resolution 10 (cm written as m)", f); }
@@ -215,15 +233,54 @@ int main() {
         f.h.source = static_cast<system_spr_SprSource>(s);
         const auto e = verdict(f);
         EXPECT(e.empty() && f.h.source == s, "S source %d: %s", s, e.c_str());
-        std::printf("S   %-52s -> accepted, source %d passed on (motion policy decides)\n",
+        std::printf("S   %-52s -> library accepts, source %d passed on; downstream admission not tested\n",
                     s == 9 ? "source past the enum (9)" : s == 1 ? "source SIM_TRUTH" : "source REPLAY", s);
     }
-    // ---- GAP: conditions the schema cannot carry
-    { auto f = build(); f.h.grid.origin_x_m = 412.7f; f.h.grid.origin_y_m = -88.3f; chunk_of(f)->origin_x_m = 412.7f; chunk_of(f)->origin_y_m = -88.3f; gap("G1", "origin in ENU metres, not base_link", f); }
-    { auto f = build(); f.h.stamp_ns = 12'500'000'000ull; f.h.capture_wall_ns = 0; chunk_of(f)->stamp_ns = 12'500'000'000ull; gap("G2", "stamp in simulation time (12.5 s), not CLOCK_REALTIME", f); }
-    { auto f = build(); gap("G3", "made with another camera calibration", f); }
+    // ---- N: an invalid grid that header and chunk agree on
+    {
+        const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+        struct G { const char* id; const char* what; float ox, oy, res; };
+        const G bad[] = {{"N1", "origin x +inf in header and chunk", inf, OY, RES},
+                         {"N2", "origin x -inf in header and chunk", -inf, OY, RES},
+                         {"N3", "origin y NaN in header and chunk", OX, nan, RES},
+                         {"N4", "resolution 0 in header and chunk", OX, OY, 0.f},
+                         {"N5", "resolution -0.10 in header and chunk", OX, OY, -RES},
+                         {"N6", "resolution NaN in header and chunk", OX, OY, nan},
+                         {"N7", "resolution +inf in header and chunk", OX, OY, inf}};
+        for (const auto& b : bad) {
+            auto f = build();
+            f.h.grid.origin_x_m = chunk_of(f)->origin_x_m = b.ox;
+            f.h.grid.origin_y_m = chunk_of(f)->origin_y_m = b.oy;
+            f.h.grid.resolution_m = chunk_of(f)->resolution_m = b.res;
+            refused(b.id, b.what, f);
+            float x = 0, y = 0;
+            uint32_t ix = 7, iy = 7;
+            EXPECT(!grid::cell_center(f.h.grid, KIX, KIY, x, y) && x == 0 && y == 0, "%s cell_center accepted the grid", b.id);
+            EXPECT(!grid::cell_of(f.h.grid, 0.f, 0.f, ix, iy) && ix == 7 && iy == 7, "%s cell_of accepted the grid", b.id);
+        }
+    }
+    // ---- T: the conversions on their own
+    {
+        auto g = build().h.grid;
+        float x = 0, y = 0;
+        uint32_t ix = 7, iy = 7;
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        EXPECT(!grid::cell_of(g, nan, 0.f, ix, iy) && ix == 7, "T1 cell_of placed a NaN point");
+        EXPECT(!grid::cell_of(g, 1e30f, -1e30f, ix, iy) && ix == 7, "T2 cell_of placed a point 1e30 m away");
+        auto big = g; big.origin_x_m = 3.4e38f; big.resolution_m = 1e37f;
+        EXPECT(!grid::cell_center(big, W - 1, 0, x, y) && x == 0, "T3 cell_center returned an overflowed centre");
+        auto empty = g; empty.width = 0;
+        EXPECT(!grid::cell_center(empty, 0, 0, x, y) && !grid::cell_of(empty, OX, OY, ix, iy), "T4 an empty grid placed a cell");
+        std::printf("%-3s %-52s -> refused, outputs untouched\n", "T", "NaN point, far point, overflow, empty grid");
+    }
+    // ---- open items: observed, never asserted
+    { auto f = build(); f.h.grid.origin_x_m = 412.7f; f.h.grid.origin_y_m = -88.3f; chunk_of(f)->origin_x_m = 412.7f; chunk_of(f)->origin_y_m = -88.3f; observe("G1", "origin in ENU metres, not base_link", f); }
+    { auto f = build(); f.h.stamp_ns = 12'500'000'000ull; f.h.capture_wall_ns = 0; chunk_of(f)->stamp_ns = 12'500'000'000ull; observe("G2", "stamp in simulation time (12.5 s), not CLOCK_REALTIME", f); }
+    std::printf("%-3s %-52s -> NOT EXERCISED: no field in the schema, no fixture\n", "G3", "calibration identity");
 
-    std::printf(failures ? "spr_vt02_test: %d FAIL, %d GAP\n" : "spr_vt02_test: PASS, %d GAP (see the record)\n",
-                failures ? failures : gaps, gaps);
+    std::printf("spr_vt02_test: %s for the covered cases. Open: %d incompatible fixture(s) accepted (G1, G2), "
+                "1 not exercised (G3). VT-02 for SPR is not complete (CH-VV-001).\n",
+                failures ? "FAIL" : "PASS", incompatible_accepted);
+    if (failures) std::printf("spr_vt02_test: %d FAIL\n", failures);
     return failures ? 1 : 0;
 }
