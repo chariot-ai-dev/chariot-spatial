@@ -1,7 +1,7 @@
 // spr_terrain_test — the terrain memory on synthetic frames (the numpy reference's tests/test_terrain.py cases; the
 // replays' cell-for-cell parity is percept tools/terrain_parity.py): a real kerb, a floor sinking with range is none,
 // a remembered elevation keeps its mean while driving, a walker leaves no trail.
-#include "impl/spr_terrain.hh"
+#include "terrain/spr_terrain.hh"
 
 #include <cmath>
 #include <cstdio>

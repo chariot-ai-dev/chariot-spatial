@@ -1,6 +1,6 @@
 // spr_frame.hh — the reusable side of an SPR frame (HAND-OWNED).
 //
-// Target //src/impl:spr_frame (a downstream workspace: @spr//src/impl:spr_frame).
+// Target //spr:spr_frame (a downstream workspace: @chariot_spatial//spr:spr_frame).
 // Anything that READS SPR frames links this, not the consumer node:
 //
 //   View    — a frame's planes, found through the header + its chunk(s), with
@@ -14,7 +14,7 @@
 #pragma once
 
 #include "ara/rds/raw_data_stream.h"
-#include "impl/spr_wire.hh"
+#include "spr/spr_wire.hh"
 #include "system/spr/spr.pb.h"
 
 #include <cstdint>

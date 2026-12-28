@@ -1,7 +1,7 @@
 // spr_range_test — the range channel's contract (SPR.md 2.4b) and its wire round trip (HAND-OWNED).
 //   bazel test //src/impl:spr_range_test
 
-#include "impl/spr_range.hh"
+#include "spr/spr_range.hh"
 
 #include <pb_decode.h>
 #include <pb_encode.h>

@@ -1,0 +1,40 @@
+# The pure SPR library (CH-DES-003): the chunk layout, the frame view and header/chunk pairer, the range-set
+# checker. Allowlisted for perception, motion and hmi (chariot/manifests/dependencies.yaml).
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+COPTS = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"]
+
+# The self-describing chunk (SprChunkHeader, layer table, planes) and the schema's frame header.
+cc_library(
+    name = "spr_wire",
+    hdrs = ["spr_wire.hh"],
+    include_prefix = "spr",
+    copts = COPTS,
+    deps = ["@chariot_contracts//proto/system/spr:spr_proto"],
+)
+
+# View: a frame's planes through its header and chunk(s); Pairer: header and chunk joined by seq.
+cc_library(
+    name = "spr_frame",
+    hdrs = ["spr_frame.hh"],
+    srcs = ["spr_frame.cc"],
+    include_prefix = "spr",
+    copts = COPTS,
+    deps = [
+        ":spr_wire",
+        "@chariot_contracts//proto/system/spr:spr_proto",
+        "@pero_theia//services/rds/transport:rds",
+    ],
+)
+
+# check_range_set: the range-observation channel's contract, header-only.
+cc_library(
+    name = "spr_range",
+    hdrs = ["spr_range.hh"],
+    include_prefix = "spr",
+    copts = COPTS,
+    deps = ["@chariot_contracts//proto/system/spr:spr_proto"],
+)
+

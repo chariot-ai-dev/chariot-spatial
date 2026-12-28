@@ -7,20 +7,27 @@ Spatial representation: SPR libraries, terrain, stereo.
 | Boundary | L2 spatial |
 | Governing docs | [CH-DES-003-spatial-representation](https://github.com/chariot-ai-dev/chariot-docs/blob/main/design/CH-DES-003-spatial-representation.md) |
 | Layout decision | [ADR-005](https://github.com/chariot-ai-dev/chariot-docs/blob/main/adr/ADR-005-repository-layout-and-locks.md), [CH-ARC-002](https://github.com/chariot-ai-dev/chariot-docs/blob/main/architecture/CH-ARC-002-platform-and-repositories.md) |
-| Prototype provenance | spr; road/core/odom_history.hh; planner RangeTracker |
-| Status | Skeleton. No code migrated yet; each move is its own PR with a [migration record](https://github.com/chariot-ai-dev/chariot-docs/blob/main/migration/README.md). |
+| Prototype provenance | spr@5dd0c62 (SPR core, terrain; history kept); still to come: SprStereo, the consumer nodes, road/core/odom_history.hh, planner RangeTracker |
+| Status | SPR core and terrain migrated; see [MIGRATION.md](MIGRATION.md). Stereo is deferred (host OpenCV). |
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `spr/` | pure SPR library: grid, layers, unknown/stale semantics (allowlisted for perception, motion, hmi) |
-| `terrain/` | SprTerrain and odometry history |
-| `stereo/` | SprStereo and range tracking |
+| `spr/` | pure SPR library (allowlisted for perception, motion, hmi): `spr_wire` the chunk layout; `spr_frame` the frame view, its structural and contract checks, the header/chunk pairer; `spr_range` the range-set checker |
+| `terrain/` | `spr_terrain`: the terrain memory library (the SprTerrain node and odometry history come later) |
+| `stereo/` | SprStereo and range tracking: not migrated yet (it builds against the host's OpenCV) |
 | `test/` | unit and contract tests |
+| `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly) |
 
 ## Rules
 
 - Depends only on `chariot-contracts`, the pinned platform (Theia/Artheia), and libraries approved in `chariot/manifests/dependencies.yaml`. No production dependency on chariot-workbench, chariot-testing or chariot-learning.
 - System compositions live in the `chariot` master, not here.
 - No binaries, model weights, datasets or key material in Git: artefacts are referenced by id and hash.
+
+## Build and test
+
+Through the chariot master (profile `spatial-scope`; guide `build` of the chariot skill). A developer build
+here needs an untracked `.bazelrc.user` from `chariot/scripts/lock.py dev-flags` that overrides `pero_theia` and
+`chariot_contracts`; then `bazel test //...`.

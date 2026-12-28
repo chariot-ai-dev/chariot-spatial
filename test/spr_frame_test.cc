@@ -1,7 +1,7 @@
 // spr_frame_test — the reader's compatibility rules (SPR-EXTENSIONS v0.2, the consumer half: P1, P2, P6) on
 // hand-built frames (HAND-OWNED).   bazel test //src/impl:spr_frame_test
 
-#include "impl/spr_frame.hh"
+#include "spr/spr_frame.hh"
 
 #include <cstdio>
 #include <memory>

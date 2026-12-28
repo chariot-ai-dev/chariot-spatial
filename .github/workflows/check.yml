@@ -1,0 +1,11 @@
+name: spatial
+on: [push, workflow_dispatch]
+jobs:
+  hygiene:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: no tracked path overrides, sibling paths or host includes
+        run: "! grep -rnE 'local_path_override|\\.\\./\\.\\./theia|/usr/include|-l:lib|opencv' --include=MODULE.bazel --include=*.bazel --include=.bazelrc ."
+# The Bazel tests need Theia and chariot-contracts from the master lock; they run through the master
+# (profile spatial-scope, ADR-006).

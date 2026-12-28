@@ -8,3 +8,6 @@ bazel-*
 *.pem
 __pycache__/
 .venv/
+.bazelrc.user
+.bazelrc.host
+MODULE.bazel.lock

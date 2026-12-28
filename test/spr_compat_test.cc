@@ -24,8 +24,8 @@
 // The header's SprLayerDesc.dtype carries the same u16 as the chunk entry (channels - 1 in the high byte); if
 // SprLayerDesc gains a `channels` field (P3), set it here too.
 
-#include "impl/spr_frame.hh"
-#include "impl/spr_wire.hh"
+#include "spr/spr_frame.hh"
+#include "spr/spr_wire.hh"
 
 #include <cstdint>
 #include <cstdio>

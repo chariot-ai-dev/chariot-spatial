@@ -1,6 +1,6 @@
 // spr_frame.cc — View, contract check and pairing for SPR frames (HAND-OWNED).
 
-#include "impl/spr_frame.hh"
+#include "spr/spr_frame.hh"
 
 #include <cmath>
 #include <cstring>

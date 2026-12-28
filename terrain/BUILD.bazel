@@ -1,0 +1,13 @@
+# The terrain memory (CH-DES-003 "Terrain and range pipeline"): a chair-centred rolling window on the odometry
+# frame. Plain C++, no transport.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "spr_terrain",
+    hdrs = ["spr_terrain.hh"],
+    srcs = ["spr_terrain.cc"],
+    include_prefix = "terrain",
+    copts = ["-std=c++17", "-fPIC"],
+)

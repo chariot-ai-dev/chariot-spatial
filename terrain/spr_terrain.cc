@@ -1,6 +1,6 @@
 // spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. Statement for statement the numpy reference
 // (metis-worlds semantic_world/terrain.py b9f4688); its names are kept.
-#include "impl/spr_terrain.hh"
+#include "terrain/spr_terrain.hh"
 
 #include <algorithm>
 #include <cmath>
