@@ -261,6 +261,7 @@ int main() {
     }
     // ---- T: the conversions on their own
     {
+        const int before = failures;
         auto g = build().h.grid;
         float x = 0, y = 0;
         uint32_t ix = 7, iy = 7;
@@ -271,7 +272,8 @@ int main() {
         EXPECT(!grid::cell_center(big, W - 1, 0, x, y) && x == 0, "T3 cell_center returned an overflowed centre");
         auto empty = g; empty.width = 0;
         EXPECT(!grid::cell_center(empty, 0, 0, x, y) && !grid::cell_of(empty, OX, OY, ix, iy), "T4 an empty grid placed a cell");
-        std::printf("%-3s %-52s -> refused, outputs untouched\n", "T", "NaN point, far point, overflow, empty grid");
+        std::printf("%-3s %-52s -> %s\n", "T", "NaN point, far point, overflow, empty grid",
+                    failures == before ? "refused, outputs untouched" : "FAILED (see the FAIL lines above)");
     }
     // ---- open items: observed, never asserted
     { auto f = build(); f.h.grid.origin_x_m = 412.7f; f.h.grid.origin_y_m = -88.3f; chunk_of(f)->origin_x_m = 412.7f; chunk_of(f)->origin_y_m = -88.3f; observe("G1", "origin in ENU metres, not base_link", f); }

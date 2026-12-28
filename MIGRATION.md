@@ -45,8 +45,24 @@ Format: [chariot-docs migration](https://github.com/chariot-ai-dev/chariot-docs/
   - nanopb decodes those values into C++ enum-typed fields. Holding a value outside the enum's range there is undefined behaviour in C++, and UBSan's enum check (`-fsanitize=enum`) reports it in these tests.
   - The conservative reading should read the raw integer. That belongs to the schema and the codegen (chariot-contracts, artheia), not to this step.
 
+## Follow-ups owned here
+
+- **Node migration (SprConsumer, SprTerrain):** the RDS adapter converts `ara::rds::Chunk` ↔ `ChunkRef`. It must
+  keep RDS's `taken_ns` for release tracing (`THEIA_RDS_TRACE`), which `ChunkRef` does not carry (Codex, step 3).
+  It also needs RDS, which builds against the host's iceoryx today (an owner question).
+- **Out-of-range enum values** (above): open. The excluded enum sanitizer means defined behaviour for an unknown
+  source or class is not claimed.
+- Stereo: after a pinned OpenCV.
+
 ## Evidence
-- Run record (chariot-tester, fresh clones of master `99e1d04`): [chariot-testing runs/2026-12-28-chariot-99e1d04-spatial-scope.md](https://github.com/chariot-ai-dev/chariot-testing/blob/9b05e5dad367c9bf915f3243dd9ec870e94a1181/runs/2026-12-28-chariot-99e1d04-spatial-scope.md).
+- **Current (step 3 r2, Codex PASS):** [chariot-testing runs/2026-12-28-chariot-276a534-spatial-scope.md](https://github.com/chariot-ai-dev/chariot-testing/blob/b9308b9bd3b98b873a764310f7b977fdc5aea6c0/runs/2026-12-28-chariot-276a534-spatial-scope.md), fresh clones of master `276a534` (this repository at `912e5e3`).
+  - VT-01 PASS: spatial-scope 47 nodes and 58 edges, no spatial→theia edge; contracts-scope 79/89.
+  - G0 cold, no rc: `@chariot_spatial//test:all` 5/5 PASS (776 actions). The exceptions are the host C/C++ toolchain, libc and the nanopb plugin's first-stage python3. No iceoryx or RDS anywhere (aquery, `.d` files, ldd, cquery).
+  - VT-02: 27 covered cases PASS; G1/G2 OPEN, G3 NOT EXERCISED.
+  - The negative control fails exactly N1/N2, the N1/N2/N3/N7 conversions and T3.
+  - UBSan 7/7 clean.
+- For step 3 it replaces the records below, which stay true for their own master `99e1d04`. One of them, the spatial G0 row of 9b05e5d, was withdrawn as FAIL in [ce840ea](https://github.com/chariot-ai-dev/chariot-testing/commit/ce840ea): it compiled and linked the host's iceoryx through RDS.
+- Earlier run record (chariot-tester, fresh clones of master `99e1d04`): [chariot-testing runs/2026-12-28-chariot-99e1d04-spatial-scope.md](https://github.com/chariot-ai-dev/chariot-testing/blob/9b05e5dad367c9bf915f3243dd9ec870e94a1181/runs/2026-12-28-chariot-99e1d04-spatial-scope.md).
   - VT-01 PASS for spatial-scope (59 nodes, 71 edges) and contracts-scope (79/89).
   - Hermetic cold check (no home or system rc, no caches): `@chariot_spatial//test:all` 5/5 PASS.
   - VT-02 PASS, with 3 GAPs open.
