@@ -8,3 +8,10 @@ cc_test(name = "spr_compat_test",  srcs = ["spr_compat_test.cc"],  copts = COPTS
 cc_test(name = "spr_range_test",   srcs = ["spr_range_test.cc"],   copts = COPTS, deps = ["//spr:spr_range"])
 cc_test(name = "spr_terrain_test", srcs = ["spr_terrain_test.cc"], copts = COPTS, deps = ["//terrain:spr_terrain"])
 
+# VT-02 (CH-VV-001): producer fixture against the consuming library, one incompatible condition per case.
+cc_test(
+    name = "spr_vt02_test",
+    srcs = ["spr_vt02_test.cc"],
+    copts = COPTS + ["-Wall", "-Wextra"],
+    deps = ["//spr:spr_frame", "//spr:spr_grid"],
+)

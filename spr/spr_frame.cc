@@ -26,6 +26,10 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
         if (ch->seq != h.seq || ch->stamp_ns != h.stamp_ns) return "chunk seq/stamp != header";
         if (ch->width != g.width || ch->height != g.height || ch->profile != (uint32_t)h.profile)
             return "chunk grid != header grid";
+        // SPR.md: the chunk's table and the header's agree field by field. Resolution and origin are the grid's
+        // units and frame: a chunk that disagrees would place every cell elsewhere (VT-02).
+        if (ch->resolution_m != g.resolution_m || ch->origin_x_m != g.origin_x_m || ch->origin_y_m != g.origin_y_m)
+            return "chunk resolution/origin != header grid";
         if (ch->n_layers > kMaxLayers) return "chunk layer table too long";
         n_layers += ch->n_layers;
         total += ch->total_bytes;

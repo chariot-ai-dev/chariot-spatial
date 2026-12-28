@@ -38,3 +38,11 @@ cc_library(
     deps = ["@chariot_contracts//proto/system/spr:spr_proto"],
 )
 
+# A frame's cells and base_link metres, both ways.
+cc_library(
+    name = "spr_grid",
+    hdrs = ["spr_grid.hh"],
+    include_prefix = "spr",
+    copts = COPTS,
+    deps = ["@chariot_contracts//proto/system/spr:spr_proto"],
+)
