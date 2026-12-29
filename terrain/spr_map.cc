@@ -49,6 +49,7 @@ bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& p
         }
     }
     ++counts_[size_t(u)];
+    unproven_ += u == Update::ACCEPTED && !f.points;
     return u == Update::ACCEPTED;
 }
 

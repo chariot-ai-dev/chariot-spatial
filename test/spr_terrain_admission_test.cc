@@ -211,7 +211,7 @@ void random_frames() {
                 for (uint32_t iy = 0; iy < h; ++iy)
                     for (uint32_t ix = 0; ix < w; ++ix) {
                         const size_t i = size_t(iy) * w + ix;
-                        if (b[0][i] || (f.points && !b[4][i])) continue;
+                        if (b[0][i]) continue;                  // with or without a direct point
                         const uint8_t cl = b[1][i];
                         if (!(cl > 4 || cl == 2 || cl == 3 || cl == 0 || (b[3][i] & 6) || b[2][i] == 0)) continue;
                         const double bx = f.ox + ix * f.res, by = f.oy + iy * f.res;

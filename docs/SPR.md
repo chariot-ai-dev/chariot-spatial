@@ -174,7 +174,10 @@ On a perception the scatter lift's FOOTPRINT SPLAT (SprTruth `splat`, by source:
 point, the cells its pixel covers on the ground, but only cells no direct point reached. For the terrain memory
 (design TERRAIN-MEMORY.md) SprTruth `memory_layers` adds layers 14 `points` (the cell's DIRECT points, u8; 0 on an
 observed cell = splat-only), 15 `sigma_z` (u8 cm: the direct points' z spread + the model's range sigma on z, 255 =
-none), 16 `cams` (u8 bit set of the cameras, rig order); off: the chunk is unchanged.
+none), 16 `cams` (u8 bit set of the cameras, rig order); off: the chunk is unchanged. The splat shows ground only: a
+cell with `points` 0 has a class of 1 to 4 (KERB and DROP from the step between cells), and the check refuses another.
+A consumer that clears space needs `points`: without the layer a splat cannot be told from a hit, so the terrain memory
+then warns but clears nothing. The `gather` lift counts no direct points and is no input for it.
 
 HYBRID (SprTruth `hybrid_ground`, source = perception only; a SIL workaround, not a product mode): the truth rig
 (`/<hybrid_prefix>/dep_*, sem_*`) of the same capture is rendered too; a cell the truth calls ground (floor, kerb,

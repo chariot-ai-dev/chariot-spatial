@@ -59,6 +59,10 @@ void named() {
         {"class probability 256", [](Frame& f) { f.h->objects[0].class_probs_count = 1; f.h->objects[0].class_probs[0] = 256; }},
         {"NaN boundary height", [](Frame& f) { f.h->boundaries[0].height_m = NaN; }},
         {"points on an unseen cell", [](Frame& f) { f.plane(7)[3] = 1; }, "unseen"},
+        {"a wall without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 5; }, "without a direct point"},
+        {"a person without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 9; }, "without a direct point"},
+        {"a later class without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 14; }, "without a direct point"},
+        {"class unknown without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 0; f.plane(2)[W] = 0; }, "without a direct point"},
         {"sigma_z on an unseen cell", [](Frame& f) { f.plane(8)[3] = 1; }, "unseen"},
         {"cams on an unseen cell", [](Frame& f) { f.plane(9)[3] = 1; }, "unseen"},
         {"elev_sigma on an unseen cell", [](Frame& f) { f.plane(10)[3] = 1; }, "unseen"},
@@ -72,6 +76,11 @@ void named() {
         EXPECT(!e.empty() && e.find(k.why) != std::string::npos, "%s: %s", k.what, e.empty() ? "accepted" : e.c_str());
         std::printf("%-36s %s\n", k.what, e.c_str());
     }
+    for (int cls : {1, 2, 3, 4}) {                  // the footprint splat shows ground, and the steps in it
+        auto f = build(); f.plane(7)[W] = 0; f.plane(1)[W] = uint8_t(cls);
+        const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "class %d from the splat: %s", cls, e.c_str());
+    }
+    { auto f = build(false); const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "without the layers 14 to 16: %s", e.c_str()); }
     { auto f = build(); frame::View v; EXPECT(!frame::make_view(*f.h, {}, v).empty(), "no chunk: accepted"); }
     { auto f = build(); frame::Part p; frame::View v; EXPECT(!frame::make_view(*f.h, {p}, v).empty(), "no data: accepted"); }
     {   // a View read past its grid, and past the layer ids
@@ -335,12 +344,10 @@ void fused_keeps_the_contract() {
         const terrain::Pose p{0.05 * k, 0, 0.04 * k};
         EXPECT(m.update(t, p, 0.1 * k) == terrain::Update::ACCEPTED, "frame %d", k);
         const auto o = m.publish(p);
-        auto f = build();
+        auto f = build(false);
         const uint8_t* planes[] = {o.observed.data(), o.cls.data(), o.class_conf.data(), o.height_band.data(), reinterpret_cast<const uint8_t*>(o.elevation.data()),
-                                   o.elevation_conf.data(), reinterpret_cast<const uint8_t*>(o.step.data()), nullptr, nullptr, nullptr, o.sigma.data(), o.age.data()};
-        for (int j = 0; j < 12; ++j)
-            if (planes[j]) std::memcpy(f.plane(j), planes[j], f.tab()[j].size_bytes);
-            else std::memset(f.plane(j), f.tab()[j].unknown, f.tab()[j].size_bytes);
+                                   o.elevation_conf.data(), reinterpret_cast<const uint8_t*>(o.step.data()), o.sigma.data(), o.age.data()};
+        for (int j = 0; j < 9; ++j) std::memcpy(f.plane(j), planes[j], f.tab()[j].size_bytes);
         const auto e = frame::check_frame(*f.h, f.parts());
         EXPECT(e.empty(), "fused frame %d: %s", k, e.c_str());
     }

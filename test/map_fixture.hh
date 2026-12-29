@@ -14,13 +14,14 @@ using namespace terrain_fixture;
 namespace ff = ::frame_fixture;
 constexpr uint64_t MS = 1000000;
 
-// The planes of a scene in a sound frame. stamp and pub in ns.
-inline ff::Frame packet(const Scene& s, uint64_t seq, uint64_t stamp, uint64_t pub, int source = 0) {
-    static const ff::Frame base = ff::build();
+// The planes of a scene in a sound frame. stamp and pub in ns. direct: with the layers 14 to 16.
+inline ff::Frame packet(const Scene& s, uint64_t seq, uint64_t stamp, uint64_t pub, int source = 0, bool direct = true) {
+    static const ff::Frame with = ff::build(), without = ff::build(false);
+    const ff::Frame& base = direct ? with : without;
     ff::Frame f;
     *f.h = *base.h; f.words = base.words; f.size = base.size;
     f.h->source = system_spr_SprSource(source);
-    for (int j = 0; j < 12; ++j) {
+    for (int j = 0; j < int(f.ch().n_layers); ++j) {
         const auto& T = f.tab()[j];
         for (size_t i = 0; i < ff::CELLS; ++i) {
             int v = T.unknown;
@@ -53,10 +54,10 @@ struct Chain {
     static uint64_t ns(double time) { return uint64_t(std::llround((time + 1.0) * 1e9)); }
     static double on_map_clock(double time) { return 1e-9 * double(ns(time)); }
     // true: the map took it
-    bool send(const Scene& s, const t::Pose& pose, double time, int source = 0) {
+    bool send(const Scene& s, const t::Pose& pose, double time, int source = 0, bool direct = true) {
         now += 10 * MS;
         const uint64_t before = map.count(t::Update::ACCEPTED);
-        const ff::Frame f = packet(s, ++seq, ns(time), now, source);
+        const ff::Frame f = packet(s, ++seq, ns(time), now, source, direct);
         map.on_header(*f.h);
         ff::Frame& g = const_cast<ff::Frame&>(f);
         map.on_chunk(0, g.ref());

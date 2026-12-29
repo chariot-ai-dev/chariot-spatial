@@ -9,6 +9,7 @@ The terrain memory: camera frames fused over time into a grid around the chair, 
 The memory divides each cell into 4 x 4 parts of 2.5 cm, on the odometry frame. The rest follows from the rule:
 
 - **Touching and covering.** An observation is somewhere in its input cell. A hazard or an unresolved view touches every part that this cell reaches. Ground counts for a part only when input cells that show nothing but ground cover it whole.
+- **Direct ground** is a cell of the frame with POINTS above 0, a resolved ground class and the ground band occupied. A frame without the layer POINTS proves no ground, nor does a footprint splat (POINTS 0), nor points that lie overhead only (that is an unresolved view). Such frames and cells still **warn**: their hazards and unresolved views count like any other.
 - **Hazards** (kerb, drop, still obstacle, mover) stay on a part until ground has covered it 3 times, or 5 times when the hazard was seen again before it was cleared. Any hazard renews the warning, whatever its kind; the worst kind still valid is shown.
 - **An unresolved view** makes the parts it touches unknown. One covering ground observation clears it.
 - **Expiry** (2 s for a mover, 20 s or 10 m for the rest, ground too) leaves the parts unknown, never the floor of before. It holds in `update` and, through `now`, in every `publish` and `objects` of a stream that stopped.
@@ -67,6 +68,7 @@ Each rule is marked in `spr_terrain.cc`. The tests are in `test/`: *rule*, *evid
 | D8 | A class this build does not know is OTHER_OBSTACLE. | It indexed past the class votes | evidence: `appears`; admission: `random_frames` |
 | D9 | The confidence is that of the published class: the observation's own for a direct hazard, how surely the heights differ for a kerb from heights, the votes' share else. The bias is forgotten with its evidence. | A person carried the floor's 223; an old bias diluted a new one | evidence: `confidence`, `numbers` |
 | D10 | Evidence, bands and age belong to the parts, on the way in and out. An object's box holds the parts where a still obstacle was seen in the low or body band, and whole cells where only the smoothed map is occupied. | Turning lost an occupied cell; after a move of 8 cm the floor beside a hazard cleared it | geometry; rule; sequence |
+| D11 | Only direct ground clears: POINTS above 0 and the ground band occupied. A hazard counts without a direct point. The smoothed map takes no splat, and a frame without POINTS as the reference does. | A producer that splats and leaves POINTS out cleared walls with ground no camera had seen | rule: `provenance`; sequence |
 
 **Everything else is still the reference.** `test/spr_terrain_reference_test.cc` compares with `test/reference/`, a frozen copy of the port from before these rules. It compares the state of a drive through walls, people and kerb labels, the occupancy where no cap acts, and the published grid where floor was seen. There is no compatibility switch: one would put a mode into the product in which a person can come out as floor. The rules that act everywhere are turned off by parameters (D4) or left out of the comparison by name (D3's occupancy). The copy was compared cell for cell with the numpy reference on chair replays before the migration; that comparison was not repeated here.
 
@@ -81,6 +83,7 @@ map.pump(now_ns, [&](const Header& h, Pose& pose) { return odometry_at(h.stamp_n
 Out out = map.memory().publish(pose_now, 0, 0, now);        // now: s, on the clock of the stamps
 ```
 
+- **The producer must send POINTS.** Without that layer nothing can become clear: the map only warns, and `unproven()` counts such frames. The prototype producer SprTruth leaves it out unless `memory_layers = true`, and fills it only with `lift = scatter`. With the other lift every POINTS is 0, and the packet check refuses the first frame with an obstacle.
 - **Every frame is a transaction.** A new epoch and a relocation start a new map. It is built beside the accepted one and takes its place only with a frame it accepted. Until then the accepted map, its clock and its source stay.
 - **One setting for time.** `Cadence::period_s` (0.01 to 1 s, else `std::invalid_argument`) gives both limits: the pairer believes a stamp at most 5 periods ahead, the memory takes a step of at most 20.
 - **Recovery after a wrong frame.** Refused frames cost nothing. A wrong stamp less than 5 periods ahead cannot be told from a sound one: the next sound frames are refused until the clock has passed it, at most 6. That holds for a wrong first frame too. A first stamp further off is given up with the third sound frame.
@@ -96,5 +99,4 @@ Out out = map.memory().publish(pose_now, 0, 0, now);        // now: s, on the cl
 - D10 makes things larger at an odd heading or position: an object 0.4 m wide is shown about 0.6 m wide. At an aligned pose it keeps its size.
 - **Rows between sparse points stay unknown.** Far from the camera a pixel's rows are more than 10 cm apart on the floor. A chair that stands still never sees the cells between them directly, so they are not clear. Driving fills them.
 - `update` cannot check how long the planes are: pass those of a checked `frame::View`.
-- A cell with POINTS = 0 is skipped whatever its class. The contract uses that for ground only.
 - The numbers are choices, not measurements: none was tuned on recordings of real cameras.

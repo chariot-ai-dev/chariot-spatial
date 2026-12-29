@@ -12,9 +12,10 @@
 //
 // THE RULE. Beside the smoothed map stands the DIRECT EVIDENCE, on 4 x 4 parts of each cell: which frame last covered
 // the part with ground, and which hazards or unresolved observations touched it. A published cell is FLOOR or RAMP only
-// if every part of its area has direct ground newer than every hazard, unresolved observation or expiry that ever
-// touched that part. Otherwise it shows the warning, or it is unknown. terrain/README.md derives the rest from this
-// and lists every rule that leaves the reference. The map reports evidence. It gives no verdict of free space.
+// if every part of its area has direct ground (points > 0, the ground band occupied) newer than every hazard,
+// unresolved observation or expiry that ever touched that part. Otherwise it shows the warning, or it is unknown.
+// terrain/README.md derives the rest from this and lists every rule that leaves the reference. The map reports evidence.
+// It gives no verdict of free space.
 //
 // Arrays are row-major [y][x] (SPR order: i = iy * size + ix). Nothing is compared across the window's border.
 #pragma once
@@ -66,7 +67,8 @@ struct Params {
 // config/geometry/cameras/rig_poses.json. The order is the bit order of the frame's `cams` layer: fl, fr, rl, rr.
 struct Cam { double x, y, z, yaw_deg, pitch_deg; };
 
-// One SPR frame in base_link: the planes (row-major [height][width]); points / sigma_z / cams may be null.
+// One SPR frame in base_link: the planes (row-major [height][width]); points / sigma_z / cams may be null. Without points
+// no ground is proven to be direct: the frame can warn, and clears nothing.
 struct Frame {
     uint32_t width = 0, height = 0;
     double res = 0.10, ox = 0, oy = 0;      // the centre of cell (0, 0)

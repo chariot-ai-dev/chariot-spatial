@@ -18,7 +18,7 @@ const Scene none;
 
 struct Sys {
     virtual ~Sys() = default;
-    virtual void put(const Scene& s, const t::Pose& p, double time) = 0;    // must be taken
+    virtual void put(const Scene& s, const t::Pose& p, double time, bool points = true) = 0;    // must be taken
     virtual t::Out at(const t::Pose& p, double now) const = 0;
     virtual size_t objects(double now) const = 0;
     virtual const char* name() const = 0;
@@ -26,24 +26,26 @@ struct Sys {
 struct Direct : Sys {
     t::Memory m{kRig};
     double last = -1;
-    void put(const Scene& s, const t::Pose& p, double time) override {
+    void put(const Scene& s, const t::Pose& p, double time, bool points) override {
         if (last >= 0 && time - last > 2) m.resume();
         last = time;
-        const auto u = m.update(s.frame(), p, time);
+        t::Frame f = s.frame();
+        if (!points) f.points = f.sigma_z = f.cams = nullptr;
+        const auto u = m.update(f, p, time);
         CHECKF(u == t::Update::ACCEPTED, "at %.2f: %s", time, t::to_string(u));
     }
-    t::Out at(const t::Pose& p, double now) const override { return m.publish(p, 0, 0, now); }
+    t::Out at(const t::Pose& p, double now) const override { return m.publish(p, 0, 0, now + 1e-9); }
     size_t objects(double now) const override { return m.objects(1, now).size(); }
     const char* name() const override { return "memory"; }
 };
 struct Whole : Sys {
     Chain c;
     double last = -1;
-    void put(const Scene& s, const t::Pose& p, double time) override {
+    void put(const Scene& s, const t::Pose& p, double time, bool points) override {
         if (last < 0) for (int k = 2; k > 0; --k) c.send(none, p, time - 0.01 * k);     // nothing in view yet
         else if (time - last > 0.45) for (int k = 2; k > 0; --k) c.send(none, p, time - 0.01 * k);  // a gap is confirmed
         last = time;
-        CHECKF(c.send(s, p, time), "at %.2f", time);
+        CHECKF(c.send(s, p, time, 0, points), "at %.2f", time);
     }
     t::Out at(const t::Pose& p, double now) const override { return c.map.memory().publish(p, 0, 0, Chain::on_map_clock(now)); }
     size_t objects(double now) const override { return c.map.memory().objects(1, Chain::on_map_clock(now)).size(); }
@@ -66,6 +68,64 @@ void history(Sys& s) { for (int k = 0; k < 8; ++k) s.put(strip(), {}, 0.1 * k); 
 bool unknown(const t::Out& o, size_t i) { return o.cls[i] == 0 && o.class_conf[i] == 0; }
 #define SHOWS(o, i, want) CHECKF((o).cls[i] == (want), "class %d for %d, observed %d", (o).cls[i], int(want), (o).observed[i])
 const t::Pose P6{0.06, 0, 0};
+
+// 0. Only ground proven to be direct clears: POINTS says so, and the ground band is occupied. What is not proven may warn.
+void provenance() {
+    both("frames without POINTS", [](Sys& s) {
+        const Scene floor = one(AX, AY, ground());
+        for (int k = 0; k < 4; ++k) s.put(floor, {}, 0.1 * k, false);
+        SHOWS(s.at({}, 0.3), A, 0); CHECK(s.at({}, 0.3).observed[A] >= 254);
+        s.put(one(AX, AY, hazard(5)), {}, 0.4);
+        for (int k = 5; k < 12; ++k) s.put(floor, {}, 0.1 * k, false);
+        SHOWS(s.at({}, 1.1), A, 5); CHECK(s.at({}, 1.1).age[A] == 7);
+        for (int k = 12; k < 15; ++k) s.put(floor, {}, 0.1 * k);
+        SHOWS(s.at({}, 1.4), A, 1);
+        s.put(floor, {}, 1.8, false);               // it keeps the floor, and does not make it younger
+        SHOWS(s.at({}, 1.8), A, 1); CHECK(s.at({}, 1.8).age[A] == 4);
+        s.put(one(AX, AY, unresolved()), {}, 1.9, false); SHOWS(s.at({}, 1.9), A, 0);
+        s.put(floor, {}, 2.0); SHOWS(s.at({}, 2.0), A, 1);
+        s.put(one(AX, AY, hazard(9)), {}, 2.1, false); SHOWS(s.at({}, 2.1), A, 9);
+    });
+    both("a kerb or a drop between splats, POINTS 0", [](Sys& s) {
+        for (int cls : {2, 3}) {
+            const double base = cls;
+            for (int k = 0; k < 6; ++k) s.put(strip(), {}, base + 0.1 * k);
+            SHOWS(s.at({}, base + 0.5), A, 1);
+            Obs o = hazard(cls), splat = ground(); o.points = splat.points = 0;
+            s.put(one(AX, AY, o), {}, base + 0.6); SHOWS(s.at({}, base + 0.6), A, cls);
+            for (int k = 0; k < 3; ++k) s.put(one(AX, AY, splat), {}, base + 0.63 + 0.01 * k);   // a splat clears nothing
+            SHOWS(s.at({}, base + 0.65), A, cls);
+            for (int k = 0; k < 3; ++k) s.put(strip(), {}, base + 0.7 + 0.1 * k);
+            SHOWS(s.at({}, base + 0.9), A, 1);
+        }
+    });
+    {   // the checker refuses an obstacle without a direct point; the memory alone still believes the warning
+        Direct a, b; Sys &s = a, &u = b; history(s); history(u);
+        for (int cls : {5, 9}) {
+            Obs o = hazard(cls); o.points = 0;
+            s.put(one(AX, AY, o), {}, 0.8 + 0.1 * (cls == 9)); SHOWS(s.at({}, 0.9), A, cls);
+        }
+        Obs o = unresolved(); o.points = 0;
+        u.put(one(AX, AY, o), {}, 0.8); SHOWS(u.at({}, 0.8), A, 0);
+    }
+    both("floor with the overhead band alone", [](Sys& s) {
+        Obs above = ground(); above.band = 8; above.elev = NOEL;
+        s.put(one(AX, AY, above), {}, 0); SHOWS(s.at({}, 0), A, 0);
+        s.put(one(AX, AY, hazard(5)), {}, 0.1);
+        for (int k = 2; k < 8; ++k) s.put(one(AX, AY, above), {}, 0.1 * k);
+        SHOWS(s.at({}, 0.7), A, 5);
+        above.band = 9;                             // with ground under it, it is floor under an overhang
+        for (int k = 8; k < 11; ++k) s.put(one(AX, AY, above), {}, 0.1 * k);
+        const auto o = s.at({}, 1.0);
+        SHOWS(o, A, 1); CHECK(o.height_band[A] == 9);
+        above.band = 8; s.put(one(AX, AY, above), {}, 1.1); SHOWS(s.at({}, 1.1), A, 0);
+    });
+    {   // the integration counts the frames that could clear nothing
+        Chain c;
+        for (int k = 0; k < 4; ++k) c.send(strip(), {}, 0.1 * k, 0, k > 1);
+        CHECK(c.map.unproven() == 2);
+    }
+}
 
 // 1. What expired leaves nothing known, until ground covers it.
 void expiry() {
@@ -277,6 +337,7 @@ void cadence() {
 }  // namespace
 
 int main() {
+    provenance();
     expiry();
     unresolved_views();
     window_edge();

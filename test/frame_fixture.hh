@@ -25,16 +25,18 @@ struct Frame {
     std::vector<frame::Part> parts() { frame::Part p; p.c = ref(); p.n_layers = ch().n_layers; return {p}; }
 };
 
-// every layer of the catalogue that fits the header's 16; row 0 unseen, the rest seen floor
-inline Frame build() {
+// every layer of the catalogue that fits the header's 16; row 0 unseen, the rest seen floor. direct = false: without the
+// layers 14 to 16, as a producer sends them by default (SprTruth memory_layers off)
+inline Frame build(bool direct = true) {
     Frame f;
     auto& h = *f.h;
     h = system_spr_SprFrameHeader_init_zero;
-    const uint32_t ids[] = {1, 2, 3, 4, 5, 6, 9, 14, 15, 16, 17, 18};
-    const int fill[] = {0, 1, 200, 1, 0, 200, 0, 1, 3, 1, 3, 0};
-    const uint32_t n = 12;
+    uint32_t ids[] = {1, 2, 3, 4, 5, 6, 9, 14, 15, 16, 17, 18};
+    int fill[] = {0, 1, 200, 1, 0, 200, 0, 1, 3, 1, 3, 0};
+    const uint32_t n = direct ? 12 : 9;
+    if (!direct) { ids[7] = 17; ids[8] = 18; fill[7] = 3; fill[8] = 0; }
     uint32_t off = wire::table_bytes(n);
-    wire::SprChunkLayer tab[n];
+    wire::SprChunkLayer tab[12];
     for (uint32_t j = 0; j < n; ++j) {
         const auto* d = wire::layer_def(ids[j]);
         const uint32_t size = CELLS * wire::dtype_size(d->dtype);
@@ -47,7 +49,7 @@ inline Frame build() {
     f.size = off;
     f.words.assign(off / 8, 0);
     f.ch() = {wire::kMagic, wire::kVersion, 7, 1000, 1000, 1, W, W, 0.10f, -7.95f, -7.95f, n, off};
-    std::memcpy(f.tab(), tab, sizeof tab);
+    std::memcpy(f.tab(), tab, n * sizeof tab[0]);
     for (uint32_t j = 0; j < n; ++j)
         for (uint32_t i = 0; i < CELLS; ++i) {
             const int v = i < W ? tab[j].unknown : fill[j];

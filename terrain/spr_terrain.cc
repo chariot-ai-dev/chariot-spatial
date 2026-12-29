@@ -345,7 +345,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
 
     // the measurements: observed cells with direct points, in row-major order
     struct M { int cls; double conf; uint8_t band; bool has_e; double ez, sig, cx, cy, cz, zpt, rng, bias, R, X, Y, CX, CY;
-               long gx, gy; uint8_t hazard; double hazard_conf; double step, hs, hs_conf; };
+               long gx, gy; uint8_t hazard; double hazard_conf; double step, hs, hs_conf; bool direct; };
     std::vector<M> ms;
     std::vector<int32_t> at(size_t(f.width) * f.height, -1);   // input cell -> its measurement
     const double c = std::cos(yaw), s = std::sin(yaw);
@@ -355,8 +355,11 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
         for (uint32_t ix = 0; ix < f.width; ++ix) {
             const size_t i = size_t(iy) * f.width + ix;
             if (f.observed[i] != 0) continue;
-            if (f.points && f.points[i] == 0) continue;
+            // [D11] only a direct point proves ground. A footprint splat (points 0) shows none, but what it warns of counts
+            const bool splat = f.points && f.points[i] == 0;
+            if (splat && f.cls[i] != 0 && f.cls[i] != KERB && f.cls[i] != DROP && f.cls[i] <= RAMP && f.class_conf[i] != 0 && !(f.height_band[i] & kStaticBands)) continue;
             M m{};
+            m.direct = !splat;
             const double bx = f.ox + ix * f.res, by = f.oy + iy * f.res;
             m.cls = f.cls[i] < kClasses ? f.cls[i] : OTHER_OBSTACLE;   // [D8] a later schema's class is an obstacle
             m.conf = f.class_conf[i] / 255.0;
@@ -402,7 +405,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     auto steps = [&](size_t i, size_t j) {
         if (at[i] < 0 || at[j] < 0) return;
         M &a = ms[size_t(at[i])], &b = ms[size_t(at[j])];
-        if (!a.has_e || !b.has_e) return;
+        if (!a.has_e || !b.has_e || !a.direct || !b.direct) return;
         const double st = b.ez - a.ez, sg = std::hypot(a.sig, b.sig);
         if (!(std::fabs(st) <= std::fabs(a.step))) a.step = st;
         if (!(std::fabs(st) <= std::fabs(b.step))) b.step = -st;
@@ -439,8 +442,10 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     for (size_t i = 0; i < at.size(); ++i) {
         if (at[i] < 0) continue;
         const M& m = ms[size_t(at[i])];
-        const bool resolved = m.cls != 0 && m.conf > 0;
-        clean[i] = !m.hazard && resolved;
+        const bool ground = !m.hazard && m.cls != 0 && m.conf > 0;      // it says so
+        const bool above = f.points && !(m.band & 1);                   // but its direct points lie overhead only
+        const bool resolved = m.hazard || (ground && !above);
+        clean[i] = resolved && !m.hazard && f.points;
         const long j = cell_at(m.gx, m.gy);
         if (j >= 0) {
             now[size_t(j)] = std::max<uint8_t>(now[size_t(j)], m.hazard ? HAZARD : resolved ? GROUND : UNRESOLVED);
@@ -450,7 +455,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
                 e.step = {t, odo_};
             }
         }
-        if (clean[i]) continue;
+        if (resolved && !m.hazard) continue;        // ground: proven, it clears below; else it says nothing
         const double lx = m.X - double(org_x_) * p_.res, ly = m.Y - double(org_y_) * p_.res;    // from the window's corner
         const long np = n * PARTS;
         const long ax = std::max(long(std::floor((lx - reach) / pr)), 0L), bx = std::min(long(std::floor((lx + reach) / pr)), np - 1);
@@ -534,6 +539,8 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
         }
         if (h && !h->score) drop_slot(q);
     }
+
+    ms.erase(std::remove_if(ms.begin(), ms.end(), [](const M& m) { return !m.direct; }), ms.end());     // no splat in the smoothed map
 
     // the kernel, nearest offsets first: the first height to reach a cell is the nearest one
     struct Off { double d; int x, y; };

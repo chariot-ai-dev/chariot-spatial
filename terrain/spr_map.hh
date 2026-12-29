@@ -37,6 +37,9 @@ public:
     frame::PairStats& stats() { return pairer_.stats(); }
     uint64_t count(Update u) const { return counts_[size_t(u)]; }   // the memory's answers, over all maps
     uint64_t relocations() const { return relocations_; }
+    // Frames taken without the layer POINTS. They can warn but clear nothing: a producer that sends no other leaves the
+    // whole map unknown (SprTruth needs memory_layers = true and lift = scatter).
+    uint64_t unproven() const { return unproven_; }
 
 private:
     bool take(const frame::Header& h, const frame::Delivery& d, const PoseAt& pose_at);
@@ -47,7 +50,7 @@ private:
     std::unique_ptr<Memory> map_;
     frame::Pairer pairer_;
     uint64_t counts_[kUpdateResults] = {};
-    uint64_t relocations_ = 0;
+    uint64_t relocations_ = 0, unproven_ = 0;
 };
 
 }  // namespace ara::spr::terrain

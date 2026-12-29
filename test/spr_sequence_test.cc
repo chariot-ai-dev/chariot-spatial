@@ -62,12 +62,13 @@ enum Said : uint8_t { NIL, GROUND, OPEN, KERB, DROP, STILL, MOVER };
 int rank(int s) { return s == KERB ? 2 : s == DROP ? 3 : s >= STILL ? 4 : 0; }
 int rank_of_class(int c) { return c == 2 ? 2 : c == 3 ? 3 : c > 4 ? 4 : 0; }
 struct Look { uint8_t said = NIL, bands = 0; };
-Look read(int cls, int conf, int band, int points) {
-    if (points == 0) return {};
+Look read(int cls, int conf, int band, int points) {        // points < 0: the frame has no such layer
     if (cls == 2) return {KERB, uint8_t(band & 14)};
     if (cls == 3) return {DROP, uint8_t(band & 14)};
     if (cls > 4 || (band & 6)) return {uint8_t(cls >= 9 && cls <= 11 ? MOVER : STILL), uint8_t(band & 14 ? band & 14 : 2)};
     if (cls == 0 || conf == 0) return {OPEN, 0};
+    if (points <= 0) return {};                             // not proven to be ground
+    if (!(band & 1)) return {OPEN, 0};                      // its points lie overhead only
     return {GROUND, uint8_t(band & 8)};
 }
 
@@ -258,6 +259,7 @@ private:
         s.source = 0; s.bad = s.wild = false;
         s.pose = true_;
         if (chance(0.7)) { s.pose.x += real(-0.01, 0.01); s.pose.y += real(-0.01, 0.01); s.pose.yaw += real(-0.009, 0.009); }
+        direct_ = calm_ || !chance(0.1);                // else the frame comes without POINTS
         const Scene scene = look(s.cells);
         s.stamp = time_;
         uint64_t pub = chain_.now;
@@ -275,8 +277,8 @@ private:
         if (what == 5) pub = ~0ull;
         if (what == 6) s.pose.yaw = nan;
         if (what == 7) { s.pose.x -= 30; s.wild = true; }
-        s.f = packet(scene, uint64_t(k) + 1, s.stamp, pub, s.source);
-        if (what == 8) s.f.h->layers[pick(12)].size_bytes += 64;
+        s.f = packet(scene, uint64_t(k) + 1, s.stamp, pub, s.source, direct_);
+        if (what == 8) s.f.h->layers[pick(direct_ ? 12 : 9)].size_bytes += 64;
         if (what == 9) s.f.size = 100;
         const bool lost = !calm_ && chance(0.08);
         const int half = pick(3);                       // of a lost frame nothing, the header or the chunk arrives
@@ -368,12 +370,15 @@ private:
                     else if (r < 0.015) o.band = 3;     // "floor", occupied
                     else if (r < 0.02) o.band = 9;      // under an overhang
                     else if (r < 0.05) o.points = 0;    // the footprint of a pixel, no point
-                    else if (r < 0.055) o.conf = 0;
+                    else if (r < 0.052) { o = hazard(2 + pick(2)); o.points = 0; }      // a step between such footprints
+                    else if (r < 0.0525) { o.points = 0; o.band = 3; }
+                    else if (r < 0.054) o.band = 8;     // points overhead only
+                    else if (r < 0.058) o.conf = 0;
                 }
                 s.set(i, o);
             }
         cells.assign(ff::CELLS, Look{});
-        for (size_t i = 0; i < ff::CELLS; ++i) if (!s.obs[i]) cells[i] = read(s.cls[i], s.conf[i], s.band[i], s.pts[i]);
+        for (size_t i = 0; i < ff::CELLS; ++i) if (!s.obs[i]) cells[i] = read(s.cls[i], s.conf[i], s.band[i], direct_ ? s.pts[i] : -1);
         return s;
     }
 
@@ -476,7 +481,7 @@ private:
     double vx_ = 0, vy_ = 0, w_ = 0;
     uint64_t time_ = 1000 * MS;
     int k_ = 0, since_ = 0, allowed_ = 8, sound_ = 0, run_ = 0, kind_ = 0, wild_ = 0, source_ = 0;
-    bool calm_ = false;
+    bool calm_ = false, direct_ = true;
 };
 
 }  // namespace
