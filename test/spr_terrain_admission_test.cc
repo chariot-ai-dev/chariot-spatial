@@ -125,17 +125,19 @@ void random_frames() {
         t::Pose p; double time = 0;
         for (int k = 0; k < 40; ++k) {
             const uint32_t w = 1 + uint32_t(pick(48)), h = 1 + uint32_t(pick(48)); const size_t n = size_t(w) * h;
-            std::vector<std::vector<uint8_t>> b(7, std::vector<uint8_t>(n));
-            std::vector<int16_t> e(n);
+            std::vector<std::vector<uint8_t>> b(8, std::vector<uint8_t>(n));
+            std::vector<int16_t> e(n); std::vector<int8_t> st(n);
             const bool tame = pick(2);
             for (auto& v : b) for (auto& x : v) x = uint8_t(g());
-            for (size_t i = 0; i < n; ++i) { if (pick(3)) b[0][i] = 0; if (tame) b[1][i] %= 16; e[i] = int16_t(tame ? pick(60) - 30 : int(g())); }
+            for (size_t i = 0; i < n; ++i) { if (pick(3)) b[0][i] = 0; if (tame) b[1][i] %= 16; e[i] = int16_t(tame ? pick(60) - 30 : int(g())); st[i] = int8_t(g()); }
             t::Frame f; f.width = w; f.height = h; f.res = pick(8) ? 0.1 : 0.4; f.ox = -0.05 * w; f.oy = -0.05 * h;
             f.observed = b[0].data(); f.cls = b[1].data(); f.class_conf = b[2].data(); f.height_band = b[3].data();
             if (pick(5)) f.elevation = e.data();
             if (pick(5)) f.points = b[4].data();
             if (pick(5)) f.sigma_z = b[5].data();
             if (pick(5)) f.cams = b[6].data();
+            if (pick(5)) f.elevation_conf = b[7].data();
+            if (pick(5)) f.step = st.data();
             p.x += 0.01 * (pick(41) - 20); p.y += 0.01 * (pick(41) - 20); p.yaw += 0.01 * (pick(41) - 20);
             time += pick(10) ? 0.1 : 8.0;
             t::Pose q = p; double at = time;
@@ -151,9 +153,18 @@ void random_frames() {
             }
             const U u = m.update(f, q, at);
             (u == U::ACCEPTED ? taken : refused)++;
-            const auto o = m.publish(q);
+            const auto o = m.publish(q, 0, 0, at);
             (void)m.objects(1);
-            CHECK(o.cls.size() == size_t(o.size) * o.size);
+            bool sound = true;
+            for (size_t i = 0; i < o.cls.size(); ++i) {
+                const bool never = o.observed[i] == 255;
+                sound &= o.cls[i] <= 13 && !(never && (o.cls[i] || o.class_conf[i] || o.height_band[i] || o.elevation[i] != NOEL || o.age[i] != 255));
+                sound &= (o.observed[i] == 254) == (!never && o.age[i] == 255);   // inferred is told from observed
+                sound &= never || o.elevation[i] != NOEL || o.elevation_conf[i] == 0;
+                sound &= never || o.cls[i] != 0 || o.class_conf[i] == 0;
+                sound &= never || o.height_band[i] != 0;
+            }
+            CHECKF(sound, "run %d frame %d", run, k);
             if (u == U::ACCEPTED) {
                 p = q;
             } else if (std::isfinite(at) && at > time) time = at;

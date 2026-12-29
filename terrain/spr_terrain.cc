@@ -1,6 +1,6 @@
 // spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. The smoothed map is a port of the numpy
 // reference (metis-worlds semantic_world/terrain.py b9f4688) and keeps its names. The rules that leave the reference
-// are marked [D1]..[D10] and listed in terrain/README.md.
+// are marked [D1]..[D9] and listed in terrain/README.md.
 #include "terrain/spr_terrain.hh"
 
 #include <algorithm>
@@ -14,15 +14,26 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr uint8_t FLOOR = 1, KERB = 2, RAMP = 4, OTHER_OBSTACLE = 13;
+constexpr uint8_t FLOOR = 1, KERB = 2, DROP = 3, RAMP = 4, OTHER_OBSTACLE = 13;
 constexpr uint8_t kBandBits[3] = {2, 4, 8};
 constexpr double kBandZ[3][2] = {{0.05, 0.40}, {0.40, 1.20}, {1.20, 2.20}};
 
+constexpr uint8_t kStaticBands = 2 | 4;       // low and body: what stands in the chair's way
+constexpr uint8_t kOccBands = 2 | 4 | 8;
 constexpr double kMaxCoord = 1e6, kMaxYaw = 1e4;   // a pose beyond these is absurd
 constexpr double kMaxExtent = 200.0;          // m, a frame's reach from base_link
 constexpr uint32_t kMaxSide = 1024;           // cells
 
 bool is_mover(int c) { return c == 9 || c == 10 || c == 11; }
+
+// How bad a class is to miss, and Fused::veto's values.
+enum Veto : uint8_t { V_NONE = 0, V_UNRESOLVED = 1, V_KERB = 2, V_DROP = 3, V_OBSTACLE = 4 };
+uint8_t veto_of(int cls) {
+    return cls == KERB ? V_KERB : cls == DROP ? V_DROP : cls > RAMP ? V_OBSTACLE : V_NONE;
+}
+
+// How sure two heights differ, from their difference and its sigma: the confidence of a class made from a height step.
+double step_conf(double diff, double sigma) { return std::erf(std::fabs(diff) / (std::sqrt(2.0) * std::max(sigma, 1e-3))); }
 
 // The sparse kernel of BKI (Melkumyan & Ramos): 1 at d = 0, 0 (with zero slope) at d >= r.
 double sparse_kernel(double d, double r) {
@@ -38,9 +49,10 @@ double wrap(double a) {                       // Python's (a + pi) % (2 pi) - pi
 }
 
 // shift a [planes][n][n] window by whole cells: the new origin is (dx, dy) cells further; what enters is `fill`
-void shift(std::vector<double>& a, int n, long dx, long dy, double fill) {
+template <class T>
+void shift(std::vector<T>& a, int n, long dx, long dy, const T& fill) {
     const size_t N = size_t(n) * n, planes = a.size() / N;
-    std::vector<double> out(a.size(), fill);
+    std::vector<T> out(a.size(), fill);
     if (std::labs(dx) < n && std::labs(dy) < n)
         for (size_t p = 0; p < planes; ++p)
             for (long y = 0; y < n; ++y) {
@@ -74,10 +86,11 @@ void Memory::reset() {
     prec_.assign(n, 0.0); pm_.assign(n, 0.0); bias2_.assign(n, 0.0); bw_.assign(n, 0.0); w_.assign(n, 0.0);
     t_seen_.assign(n, -kInf); d_seen_.assign(n, -kInf); t_mover_.assign(n, -kInf);
     L_.assign(3 * n, 0.0); Lm_.assign(3 * n, 0.0); alpha_.assign(size_t(kClasses) * n, p_.alpha0);
+    cells_.assign(n, Cell{});
     have_org_ = have_t_ = have_xy_ = false;
     org_x_ = org_y_ = 0;
     t_ = odo_ = last_x_ = last_y_ = last_yaw_ = 0;
-    stream_ = 0; mono_ = true;
+    frame_ = 0; stream_ = 0; mono_ = true;
 }
 
 const char* to_string(Update u) {
@@ -130,6 +143,7 @@ void Memory::shift_to(double x, double y) {
     for (auto* a : {&prec_, &pm_, &bias2_, &bw_, &w_, &L_, &Lm_}) shift(*a, n, dx, dy, 0.0);
     for (auto* a : {&t_seen_, &d_seen_, &t_mover_}) shift(*a, n, dx, dy, -kInf);
     shift(alpha_, n, dx, dy, p_.alpha0);
+    shift(cells_, n, dx, dy, Cell{});
     org_x_ = wx; org_y_ = wy;
 }
 
@@ -147,6 +161,7 @@ void Memory::forget(double dt, double dd) {
     }
     for (auto& v : w_) v *= lam;
     for (size_t i = 0; i < n; ++i) { prec_[i] *= lam; pm_[i] *= lam; }
+    for (size_t i = 0; i < n; ++i) { bias2_[i] *= lam; bw_[i] *= lam; }   // [D9] the bias goes with its evidence
     const double q = (p_.drift_frac * dd) * (p_.drift_frac * dd);
     if (q > 0)
         for (size_t i = 0; i < n; ++i) {
@@ -158,11 +173,45 @@ void Memory::forget(double dt, double dd) {
         }
 }
 
+// [D4] What of a cell is too old to keep. A mover not seen again leaves the whole cell unknown: the floor seen before
+// it is no evidence of the floor after it.
+Memory::Expiry Memory::expiry(size_t i, double now) const {
+    const Cell& e = cells_[i];
+    if (e.score > 0 && !fresh(e.hazard, now, is_mover(e.hazard_cls) ? p_.mover_expire_s : p_.expire_s)) return ALL;
+    if ((e.hazard.ever() || e.ground.ever() || e.unresolved.ever()) && !fresh(e.hazard, now, p_.expire_s) &&
+        !fresh(e.ground, now, p_.expire_s) && !fresh(e.unresolved, now, p_.expire_s)) return ALL;
+    const Seen any{t_seen_[i], d_seen_[i]};
+    if (any.ever() && !fresh(any, now, p_.expire_s)) return ALL;
+    if ((e.height.ever() && !fresh(e.height, now, p_.expire_s)) ||
+        (e.height_any.ever() && !fresh(e.height_any, now, p_.expire_s))) return HEIGHT;
+    return KEEP;
+}
+
+void Memory::clear_height(size_t i) { prec_[i] = pm_[i] = bias2_[i] = bw_[i] = 0.0; }
+
+void Memory::expire() {
+    const size_t n = N();
+    for (size_t i = 0; i < n; ++i) {
+        Cell& e = cells_[i];
+        if (e.step.ever() && !fresh(e.step, t_, p_.expire_s)) e.step = Seen{};
+        const Expiry x = expiry(i, t_);
+        if (x == KEEP) continue;
+        clear_height(i);
+        e.height = e.height_any = Seen{};
+        if (x != ALL) continue;
+        e = Cell{};
+        w_[i] = 0.0; t_seen_[i] = d_seen_[i] = t_mover_[i] = -kInf;
+        for (int b = 0; b < 3; ++b) L_[b * n + i] = Lm_[b * n + i] = 0.0;
+        for (int c = 0; c < kClasses; ++c) alpha_[size_t(c) * n + i] = p_.alpha0;
+    }
+}
+
 Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     const Update verdict = admit(f, pose, t, mono);
     ++counts_[size_t(verdict)];
     if (verdict != Update::ACCEPTED) return verdict;
     if (!have_t_) { stream_ = f.stream; mono_ = mono; }
+    ++frame_;
 
     const double x0 = pose.x, y0 = pose.y, yaw = pose.yaw;
     double dd = 0.0;
@@ -171,11 +220,13 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     shift_to(x0, y0);
     if (have_t_) forget(dt, dd);
     t_ = t; have_t_ = true; last_x_ = x0; last_y_ = y0; last_yaw_ = yaw; have_xy_ = true;
+    expire();
 
     // the measurements: observed cells with direct points, in row-major order
     struct M { int cls; double conf; uint8_t band; bool has_e; double ez, sig, cx, cy, cz, zpt, rng, bias, R, X, Y, CX, CY;
-               long gx, gy; };
+               long gx, gy; uint8_t hazard; double hazard_conf; double step; };
     std::vector<M> ms;
+    std::vector<int32_t> at(size_t(f.width) * f.height, -1);   // input cell -> its measurement
     const double c = std::cos(yaw), s = std::sin(yaw);
     const double w0 = mono ? p_.mono_weight : p_.truth_weight;
     const int ncam = int(rig_.size());
@@ -190,7 +241,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             m.conf = f.class_conf[i] / 255.0;
             m.band = f.height_band[i];
             const int16_t er = f.elevation ? f.elevation[i] : int16_t(-32768);
-            m.has_e = er != -32768;
+            m.has_e = er != -32768 && !(f.elevation_conf && f.elevation_conf[i] == 0);
             m.ez = (m.has_e ? double(er) : 0.0) * 0.01;
             if (f.sigma_z) m.sig = (f.sigma_z[i] == 255 ? p_.sigma_default * 100 : double(f.sigma_z[i])) * 0.01;
             else m.sig = p_.sigma_default;
@@ -215,44 +266,154 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             m.X = x0 + c * bx - s * by; m.Y = y0 + s * bx + c * by;
             m.CX = x0 + c * m.cx - s * m.cy; m.CY = y0 + s * m.cx + c * m.cy;
             m.gx = long(std::floor(m.X / p_.res)) - org_x_; m.gy = long(std::floor(m.Y / p_.res)) - org_y_;
+            // [D1] what this cell directly is: its class, or an obstacle when a static band is occupied over "ground"
+            m.hazard = m.cls == KERB || m.cls == DROP || m.cls > RAMP ? uint8_t(m.cls)
+                       : (m.band & kStaticBands) ? OTHER_OBSTACLE : 0;
+            m.hazard_conf = m.conf;
+            m.step = f.step && f.step[i] != -128 ? f.step[i] * 0.01 : kNaN;
+            at[i] = int32_t(ms.size());
             ms.push_back(m);
         }
     if (ms.empty()) return verdict;
 
+    // [D5] the raw height step between neighbouring direct heights of this frame, before any smoothing. The larger
+    // one at a cell counts. Between two ground cells, a step that noise cannot explain is itself a hazard.
+    auto steps = [&](size_t i, size_t j) {
+        if (at[i] < 0 || at[j] < 0) return;
+        M &a = ms[size_t(at[i])], &b = ms[size_t(at[j])];
+        if (!a.has_e || !b.has_e) return;
+        const double st = b.ez - a.ez, sg = std::hypot(a.sig, b.sig);
+        if (!(std::fabs(st) <= std::fabs(a.step))) a.step = st;
+        if (!(std::fabs(st) <= std::fabs(b.step))) b.step = -st;
+        const bool ground = a.cls >= FLOOR && a.cls <= RAMP && b.cls >= FLOOR && b.cls <= RAMP;
+        if (!ground || std::fabs(st) < std::max({p_.kerb_min_m - 1e-9, 3 * sg, a.bias, b.bias})) return;
+        for (M* m : {&a, &b})
+            if (!m->hazard) {
+                m->hazard = std::fabs(st) > p_.drop_min_m ? DROP : KERB;
+                m->hazard_conf = step_conf(st, sg);
+            }
+    };
+    for (uint32_t iy = 0; iy < f.height; ++iy)
+        for (uint32_t ix = 0; ix < f.width; ++ix) {
+            const size_t i = size_t(iy) * f.width + ix;
+            if (ix + 1 < f.width) steps(i, i + 1);
+            if (iy + 1 < f.height) steps(i, i + f.width);
+        }
+
     const long n = p_.size;
     const size_t NN = N();
+    auto cell_at = [&](long tx, long ty) -> long { return tx < 0 || ty < 0 || tx >= n || ty >= n ? -1 : ty * n + tx; };
+
+    // [D1] [D2] the direct evidence of this frame, one verdict per memory cell: a hazard, else unresolved, else ground
+    enum Now : uint8_t { NOTHING = 0, GROUND = 1, UNRESOLVED = 2, HAZARD = 3 };
+    std::vector<uint8_t> now(NN, NOTHING);
+    std::vector<int32_t> worst(NN, -1);     // the hazard's measurement
+    std::vector<uint8_t> overhead(NN, 0);
+    for (size_t k = 0; k < ms.size(); ++k) {
+        const M& m = ms[k];
+        const long j = cell_at(m.gx, m.gy);
+        if (j >= 0) {
+            now[size_t(j)] = std::max<uint8_t>(now[size_t(j)], m.hazard ? HAZARD : m.cls == 0 || m.conf <= 0 ? UNRESOLVED : GROUND);
+            overhead[size_t(j)] |= m.band & 8;
+            Cell& e = cells_[size_t(j)];
+            if (std::isfinite(m.step)) {
+                if (e.step.t != t || std::fabs(m.step) > std::fabs(e.step_m)) e.step_m = float(m.step);
+                e.step = {t, odo_};
+            }
+        }
+        if (!m.hazard) continue;
+        if (j < 0) continue;
+        int32_t& o = worst[size_t(j)];
+        const uint8_t v = veto_of(m.hazard), vo = o < 0 ? 0 : veto_of(ms[size_t(o)].hazard);
+        if (o < 0 || v > vo || (v == vo && m.hazard_conf > ms[size_t(o)].hazard_conf)) o = int32_t(k);
+    }
+    for (size_t q = 0; q < NN; ++q) {
+        if (now[q] == NOTHING) continue;
+        Cell& e = cells_[q];
+        if (now[q] == UNRESOLVED) { e.unresolved = {t, odo_}; e.f_unresolved = frame_; continue; }
+        if (now[q] == GROUND) {
+            e.ground = {t, odo_}; e.f_ground = frame_; e.overhead = overhead[q];
+            if (e.score > 0) --e.score;
+            continue;
+        }
+        const M& m = ms[size_t(worst[q])];
+        // a lesser hazard does not replace a greater one at once: it counts it down, as ground does
+        if (e.score > 0 && veto_of(m.hazard) < veto_of(e.hazard_cls) && --e.score > 0) continue;
+        e.hazard = {t, odo_}; e.f_hazard = frame_;
+        e.hazard_cls = m.hazard; e.hazard_conf = float(m.hazard_conf);
+        const uint8_t occ = m.band & kOccBands;
+        // an obstacle occupies something: the low band when the producer names none
+        e.hazard_bands = veto_of(m.hazard) == V_OBSTACLE ? (occ ? occ : uint8_t(2)) : uint8_t(occ | 1);
+        e.score = uint8_t(std::min(e.score + p_.hazard_hit, p_.hazard_max));
+    }
+
+    // the kernel, nearest offsets first: the first height to reach a cell is the nearest one
+    struct Off { double d; int x, y; };
+    std::vector<Off> offs;
     const int rmax = int(std::ceil(p_.support_max_m / p_.res));
     for (int oxo = -rmax; oxo <= rmax; ++oxo)
         for (int oyo = -rmax; oyo <= rmax; ++oyo) {
             const double d = std::hypot(double(oxo), double(oyo)) * p_.res;
-            for (const auto& m : ms) {
-                const double k = sparse_kernel(d, m.R);
-                const long tx = m.gx + oxo, ty = m.gy + oyo;
-                if (!(k > 0) || tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
-                const size_t ci = size_t(ty) * n + tx;
-                const double kk = k * w0;
-                w_[ci] += kk;
-                t_seen_[ci] = std::max(t_seen_[ci], t);
-                d_seen_[ci] = std::max(d_seen_[ci], odo_);
-                alpha_[size_t(m.cls) * NN + ci] += kk * m.conf;
-                if (m.has_e) {
+            if (d < p_.support_max_m) offs.push_back({d, oxo, oyo});
+        }
+    std::stable_sort(offs.begin(), offs.end(), [](const Off& a, const Off& b) { return a.d < b.d; });
+
+    std::vector<double> hit(3 * NN, 0.0), hit_m(3 * NN, 0.0), carve(3 * NN, 0.0);
+    std::vector<double> ref_e(NN, kNaN), ref_s(NN, 0.0);   // [D5] the height a cell's new heights must agree with
+    auto agrees = [&](double e0, double s0, double e1, double s1) {
+        return std::fabs(e0 - e1) <= std::max(p_.step_gate_m, 2 * std::hypot(s0, s1)) + 1e-9;
+    };
+    std::vector<double> support(ms.size());     // the radii side by side: most offsets are beyond most of them
+    for (size_t q = 0; q < ms.size(); ++q) support[q] = ms[q].R;
+    for (const auto& o : offs) {
+        double last_R = -1.0, k = 0.0;
+        const bool own = o.x == 0 && o.y == 0;
+        for (size_t q = 0; q < ms.size(); ++q) {
+            if (!(o.d < support[q])) continue;
+            const M& m = ms[q];
+            if (m.R != last_R) { last_R = m.R; k = sparse_kernel(o.d, m.R); }
+            const long j = cell_at(m.gx + o.x, m.gy + o.y);
+            if (!(k > 0) || j < 0) continue;
+            const size_t ci = size_t(j);
+            const double kk = k * w0;
+            w_[ci] += kk;
+            t_seen_[ci] = std::max(t_seen_[ci], t);
+            d_seen_[ci] = std::max(d_seen_[ci], odo_);
+            alpha_[size_t(m.cls) * NN + ci] += kk * m.conf;
+            if (m.has_e) {
+                Cell& e = cells_[ci];
+                if (std::isnan(ref_e[ci])) {
+                    const bool known = prec_[ci] > 0;
+                    const double old = known ? pm_[ci] / prec_[ci] : 0.0, old_s = known ? std::sqrt(1.0 / prec_[ci]) : 0.0;
+                    if (!own && known && e.height.ever()) { ref_e[ci] = old; ref_s[ci] = old_s; }
+                    else {
+                        // a direct height that contradicts the mean replaces it
+                        if (known && !agrees(old, old_s, m.ez, m.sig)) clear_height(ci);
+                        ref_e[ci] = m.ez; ref_s[ci] = m.sig;
+                    }
+                }
+                if (agrees(ref_e[ci], ref_s[ci], m.ez, m.sig)) {
                     const double pe = kk / (m.sig * m.sig);
                     prec_[ci] += pe; pm_[ci] += pe * m.ez;
                     bias2_[ci] += kk * (m.bias * m.bias); bw_[ci] += kk;
-                }
-                const bool ground = m.cls >= FLOOR && m.cls <= RAMP, mover = is_mover(m.cls);
-                const bool obst = m.cls > RAMP && !mover;
-                for (int b = 0; b < 3; ++b) {
-                    const bool hit = (m.band & kBandBits[b]) != 0;
-                    if (obst && hit) L_[b * NN + ci] += kk * p_.l_hit;
-                    if (mover && hit) { Lm_[b * NN + ci] += kk * p_.l_hit; t_mover_[ci] = std::max(t_mover_[ci], t); }
-                    if (b < 2 && oxo == 0 && oyo == 0 && ground) L_[b * NN + ci] += kk * p_.l_free;
+                    e.height_any = {t, odo_};
+                    if (own) e.height = {t, odo_};
                 }
             }
+            const bool mover = is_mover(m.cls), obst = m.cls > RAMP && !mover;
+            // [D3] a cell that directly shows ground in this frame takes no occupancy from its neighbours
+            if ((!mover && !obst) || (!own && now[ci] == GROUND)) continue;
+            for (int b = 0; b < 3; ++b)
+                if (m.band & kBandBits[b]) {
+                    (mover ? hit_m : hit)[b * NN + ci] += kk * p_.l_hit;
+                    if (mover) t_mover_[ci] = std::max(t_mover_[ci], t);
+                }
         }
+    }
     // carve along the camera rays (see the header)
     const double step = 0.5 * p_.res, dl = 0.5 * w0 * p_.l_free;
     for (const auto& m : ms) {
+        if (!m.hazard && (m.cls == 0 || m.conf <= 0)) continue;   // [D3] what is not resolved clears nothing
         const bool ground = m.cls >= FLOOR && m.cls <= RAMP;
         const double top = (m.band & 8) ? kBandZ[2][1] : (m.band & 4) ? kBandZ[1][1] : kBandZ[0][1];
         const double zp = ground ? m.zpt : std::max(m.zpt, top);
@@ -266,22 +427,31 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             const double fr = sd / std::max(horiz, 1e-6);
             const double zr = m.cz + fr * (zp - m.cz);
             const double rx = m.CX + fr * (m.X - m.CX), ry = m.CY + fr * (m.Y - m.CY);
-            const long tx = long(std::floor(rx / p_.res)) - org_x_, ty = long(std::floor(ry / p_.res)) - org_y_;
-            if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+            const long j = cell_at(long(std::floor(rx / p_.res)) - org_x_, long(std::floor(ry / p_.res)) - org_y_);
+            if (j < 0) continue;
             for (int b = 0; b < 3; ++b)
-                if (zr >= kBandZ[b][0] && zr < kBandZ[b][1]) {
-                    L_[b * NN + size_t(ty) * n + tx] += dl;
-                    Lm_[b * NN + size_t(ty) * n + tx] += dl;
-                }
+                if (zr >= kBandZ[b][0] && zr < kBandZ[b][1]) carve[b * NN + size_t(j)] += dl;
         }
     }
-    for (auto& v : L_) v = std::min(std::max(v, p_.l_min), p_.l_max);
-    for (auto& v : Lm_) v = std::min(std::max(v, p_.l_min), p_.l_max);
+    // [D3] one frame is one piece of evidence: however many points and rays meet in a cell, it adds at most one hit
+    // and takes at most one miss, and nothing is taken from a cell that directly shows a hazard in this frame
+    const double cap_hit = w0 * p_.l_hit, cap_free = w0 * p_.l_free;
+    for (int b = 0; b < 3; ++b)
+        for (size_t q = 0; q < NN; ++q) {
+            const size_t i = size_t(b) * NN + q;
+            const bool seen_hazard = now[q] == HAZARD;
+            const double own_free = b < 2 && now[q] == GROUND ? cap_free : 0.0;
+            const double miss = seen_hazard ? 0.0 : std::max(carve[i] + own_free, cap_free);
+            L_[i] = std::min(std::max(L_[i] + std::min(hit[i], cap_hit) + miss, p_.l_min), p_.l_max);
+            Lm_[i] = std::min(std::max(Lm_[i] + std::min(hit_m[i], cap_hit) + (seen_hazard ? 0.0 : std::max(carve[i], cap_free)),
+                                       p_.l_min), p_.l_max);
+        }
     return verdict;
 }
 
 std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::vector<double>& sigma,
-                                   const std::vector<uint8_t>& ground, const std::vector<double>& bias2) const {
+                                   const std::vector<uint8_t>& ground, const std::vector<double>& bias2,
+                                   std::vector<double>& conf) const {
     const int n = p_.size;
     const size_t NN = N();
     std::vector<uint8_t> kerb(NN, 0);
@@ -293,7 +463,6 @@ std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::v
             (axis == 0 ? y : x) += k;
             return y < 0 || x < 0 || y >= n || x >= n ? kNaN : a[size_t(y) * n + x];
         };
-        std::vector<uint8_t> edge(NN, 0);
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x) {
                 const double e0 = at(e, y, x, 0), e1 = at(e, y, x, 1);
@@ -306,63 +475,112 @@ std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::v
                                  std::fabs(at(e, y, x, -1) - at(e, y, x, -2)) < p_.kerb_flat_m;
                 const bool high = std::fabs(at(e, y, x, 2) - e1) < p_.kerb_flat_m &&
                                   std::fabs(at(e, y, x, 3) - at(e, y, x, 2)) < p_.kerb_flat_m;
-                if (std::fabs(st) >= thr && low && high) edge[size_t(y) * n + x] = 1;
-            }
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                if (!edge[size_t(y) * n + x]) continue;
-                kerb[size_t(y) * n + x] = 1;
-                const int yy = axis == 0 ? y + 1 : y, xx = axis == 1 ? x + 1 : x;   // both cells at the step
-                kerb[size_t(yy) * n + xx] = 1;
+                if (!(std::fabs(st) >= thr && low && high)) continue;
+                const size_t i = size_t(y) * n + x;
+                for (size_t j : {i, i + (axis == 0 ? size_t(n) : size_t(1))}) {   // both cells at the step
+                    kerb[j] = 1;
+                    conf[j] = std::max(conf[j], step_conf(st, s2));
+                }
             }
     }
     return kerb;
 }
 
-Fused Memory::fused() const {
+Fused Memory::fused(double now) const {
     const size_t NN = N();
     Fused F;
-    F.seen.resize(NN); F.cls.resize(NN); F.bands.resize(NN); F.elev.resize(NN); F.sigma.resize(NN); F.conf.resize(NN);
-    F.age.resize(NN); F.weight = w_; F.dist_since.resize(NN);
-    std::vector<double> b2(NN);
-    std::vector<uint8_t> ground(NN), occ01(NN);
+    F.seen.assign(NN, 0); F.cls.assign(NN, 0); F.bands.assign(NN, 0); F.elev.assign(NN, kNaN); F.sigma.assign(NN, kNaN);
+    F.conf.assign(NN, 0.0); F.age.assign(NN, kInf); F.weight = w_; F.dist_since.assign(NN, kInf); F.kerb.assign(NN, 0);
+    F.observed.assign(NN, kNever); F.elev_conf.assign(NN, 0.0); F.step.assign(NN, kNaN); F.veto.assign(NN, V_NONE);
+    if (!have_t_ || !std::isfinite(now) || now < t_) return F;
+
+    std::vector<double> b2(NN), kerb_conf(NN, 0.0);
+    std::vector<uint8_t> ground(NN), occ01(NN), old(NN);
     for (size_t i = 0; i < NN; ++i) {
-        const bool seen = w_[i] > p_.seen_weight, known = prec_[i] > 0;
+        old[i] = now > t_ ? expiry(i, now) : KEEP;      // up to t_, update() has done it
+        const bool seen = w_[i] > p_.seen_weight && old[i] != ALL, known = prec_[i] > 0 && old[i] == KEEP;
         F.seen[i] = seen;
         F.elev[i] = known ? pm_[i] / prec_[i] : kNaN;
         b2[i] = bw_[i] > 0 ? bias2_[i] / bw_[i] : 0.0;
         F.sigma[i] = known ? std::sqrt(1.0 / prec_[i] + b2[i]) : kNaN;
-        double tot = 0, best = -kInf; int cls = 0;
+        double best = -kInf; int cls = 0;
         for (int k = 0; k < kClasses; ++k) {
             const double a = alpha_[size_t(k) * NN + i];
-            tot += a;
             if (a > best) { best = a; cls = k; }
         }
-        F.conf[i] = best / tot;
         bool occ[3];
         uint8_t bands = 0;
         for (int b = 0; b < 3; ++b) {
             occ[b] = L_[b * NN + i] > p_.occ_thresh || Lm_[b * NN + i] > p_.occ_thresh;
             if (occ[b]) bands |= kBandBits[b];
         }
-        const bool is_ground = seen && cls >= FLOOR && cls <= RAMP && !occ[0] && !occ[1];
-        if (is_ground) { bands |= 1; if (cls == KERB) cls = FLOOR; }
-        ground[i] = is_ground; occ01[i] = occ[0] || occ[1];
+        ground[i] = seen && cls >= FLOOR && cls <= RAMP && !occ[0] && !occ[1];
+        if (ground[i]) bands |= 1;                      // [D5] a KERB by votes stays one: it is a warning
+        occ01[i] = occ[0] || occ[1];
         F.cls[i] = uint8_t(cls); F.bands[i] = bands;
-        F.age[i] = std::isfinite(t_seen_[i]) ? (have_t_ ? t_ : 0.0) - t_seen_[i] : kInf;
-        F.dist_since[i] = std::isfinite(d_seen_[i]) ? odo_ - d_seen_[i] : kInf;
     }
-    F.kerb = kerbs(F.elev, F.sigma, ground, b2);
+    F.kerb = kerbs(F.elev, F.sigma, ground, b2, kerb_conf);
+
     for (size_t i = 0; i < NN; ++i) {
-        uint8_t cls = F.kerb[i] ? KERB : F.cls[i];
-        if (F.seen[i] && occ01[i] && cls <= RAMP) {    // an occupied static band over ground: the best obstacle class
-            double best = -kInf; int oc = RAMP + 1;
-            for (int k = RAMP + 1; k < kClasses; ++k)
-                if (alpha_[size_t(k) * NN + i] > best) { best = alpha_[size_t(k) * NN + i]; oc = k; }
-            cls = uint8_t(oc);
+        const Cell& e = cells_[i];
+        const bool standing = e.score > 0 && old[i] != ALL;
+        if (!F.seen[i] && !standing) { F.cls[i] = 0; F.bands[i] = 0; F.elev[i] = F.sigma[i] = kNaN; continue; }
+        F.seen[i] = 1;
+
+        // the smoothed map's class
+        int cls = F.kerb[i] ? KERB : F.cls[i];
+        if (occ01[i] && cls <= RAMP) {                  // an occupied static band over ground: the best obstacle class
+            cls = RAMP + 1;
+            for (int k = RAMP + 2; k < kClasses; ++k)
+                if (alpha_[size_t(k) * NN + i] > alpha_[size_t(cls) * NN + i]) cls = k;
         }
-        F.cls[i] = F.seen[i] ? cls : 0;
-        if (!F.seen[i]) { F.conf[i] = 0.0; F.bands[i] = 0; }
+        // [D9] the confidence of the class that goes out
+        double tot = 0;
+        for (int k = 0; k < kClasses; ++k) tot += alpha_[size_t(k) * NN + i];
+        F.conf[i] = cls == KERB && F.kerb[i] ? kerb_conf[i] : tot > 0 ? alpha_[size_t(cls) * NN + i] / tot : 0.0;
+
+        // [D2] whose observation this class is
+        const Seen none;
+        const Seen* by = &none;
+        uint64_t frame = 0;
+        if (cls == 0) { by = &e.unresolved; frame = e.f_unresolved; }
+        else if (veto_of(cls) == V_NONE) { by = &e.ground; frame = e.f_ground; }
+        else if (cls == KERB && F.kerb[i]) by = &e.height;
+        else if (veto_of(e.hazard_cls) == veto_of(cls)) { by = &e.hazard; frame = e.f_hazard; }
+        if (standing && veto_of(e.hazard_cls) >= veto_of(cls)) {   // [D1] the direct hazard wins
+            cls = e.hazard_cls;
+            F.conf[i] = e.hazard_conf;
+            F.bands[i] = uint8_t((F.bands[i] & kOccBands) | e.hazard_bands);
+            by = &e.hazard; frame = e.f_hazard;
+        } else if (veto_of(cls) == V_NONE && e.f_unresolved > e.f_ground) {   // [D1] seen since, and not resolved
+            cls = 0;
+            F.conf[i] = 0.0;
+            by = &e.unresolved; frame = e.f_unresolved;
+        }
+        if (veto_of(cls) == V_NONE && cls != 0) F.bands[i] |= e.overhead;   // floor under something
+        // SPR.md §8: a seen cell of unknown class has confidence 0, and every seen cell names a band: an obstacle that
+        // no band shows occupied, the low one
+        if (cls == 0) F.conf[i] = 0.0;
+        if (veto_of(cls) == V_OBSTACLE && !(F.bands[i] & kOccBands)) F.bands[i] |= 2;
+        if (F.bands[i] == 0) F.bands[i] = 1;
+        F.cls[i] = uint8_t(cls);
+        F.veto[i] = cls == 0 ? uint8_t(V_UNRESOLVED) : veto_of(cls);
+        if (fresh(*by, now, p_.expire_s)) {
+            if (by == &e.height) frame = frame_;        // heights keep no frame number: at least "remembered"
+            const uint64_t since = by == &e.height && by->t < t_ ? 1 : frame_ - frame;
+            F.observed[i] = uint8_t(std::min<uint64_t>(since, kMaxFramesSince));
+            F.age[i] = now - by->t; F.dist_since[i] = odo_ - by->d;
+        } else {
+            F.observed[i] = kInferred;                  // only neighbours say this
+        }
+
+        // [D1] a height from before the hazard, or from its neighbours, does not describe the hazard
+        const double since_t = by == &e.hazard || by == &e.unresolved ? by->t : -kInf;
+        if (e.height.t < since_t) F.elev[i] = F.sigma[i] = kNaN;
+        if (std::isfinite(F.elev[i]) && e.height.ever())
+            F.elev_conf[i] = std::pow(0.5, (now - e.height.t) / p_.half_time_s + (odo_ - e.height.d) / p_.half_dist_m);
+        if (e.step.ever() && fresh(e.step, now, p_.expire_s) && e.step.t >= since_t)
+            F.step[i] = e.step_m;
     }
     return F;
 }
@@ -372,7 +590,9 @@ std::vector<Object> Memory::objects(int min_cells) const {
     const size_t NN = N();
     std::vector<uint8_t> occ(NN);
     for (size_t i = 0; i < NN; ++i)
-        occ[i] = (L_[i] > p_.occ_thresh || L_[NN + i] > p_.occ_thresh) && w_[i] > p_.seen_weight;
+        occ[i] = ((L_[i] > p_.occ_thresh || L_[NN + i] > p_.occ_thresh) && w_[i] > p_.seen_weight) ||
+                 (cells_[i].score > 0 && veto_of(cells_[i].hazard_cls) == V_OBSTACLE && !is_mover(cells_[i].hazard_cls) &&
+                  (cells_[i].hazard_bands & kStaticBands));   // [D1]
     std::vector<int> lab(NN, 0);
     std::vector<Object> out;
     int nl = 0;
@@ -403,36 +623,47 @@ std::vector<Object> Memory::objects(int min_cells) const {
     return out;
 }
 
-Out Memory::publish(const Pose& pose, double res, int size) const {
+Out Memory::publish(const Pose& pose, double res, int size, double now) const {
     res = std::isfinite(res) && res > 0 ? res : p_.res;
     size = size > 0 ? std::min(size, int(kMaxSide)) : p_.size;
     const int n = p_.size;
     const size_t M = size_t(size) * size;
     Out o;
     o.size = size; o.res = res; o.origin = -0.5 * size * res + 0.5 * res;
-    o.observed.assign(M, 255); o.cls.assign(M, 0); o.class_conf.assign(M, 0); o.height_band.assign(M, 0);
+    o.observed.assign(M, kNever); o.cls.assign(M, 0); o.class_conf.assign(M, 0); o.height_band.assign(M, 0);
     o.sigma.assign(M, 255); o.age.assign(M, 255); o.elevation.assign(M, int16_t(-32768)); o.step.assign(M, int8_t(-128));
+    o.elevation_conf.assign(M, 0);
     // [D7] a pose the memory cannot place, or one that jumped since the last frame, shows nothing
-    if (!have_t_ || !pose_ok(pose) || !(size * res <= 2 * kMaxExtent) || jumped(pose, 0)) return o;
-    const Fused F = fused();
+    if (!have_t_ || !pose_ok(pose) || !std::isfinite(now) || now < t_ || !(size * res <= 2 * kMaxExtent)) return o;
+    if (jumped(pose, now - t_)) return o;
+    const Fused F = fused(now);
     const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+
+    std::vector<int32_t> from(M, -1);       // the memory cell an output cell shows: the one under its centre
     for (int iy = 0; iy < size; ++iy)
         for (int ix = 0; ix < size; ++ix) {
             const double bx = o.origin + ix * res, by = o.origin + iy * res;
             const long tx = long(std::floor((pose.x + c * bx - s * by) / p_.res)) - org_x_;
             const long ty = long(std::floor((pose.y + s * bx + c * by) / p_.res)) - org_y_;
             if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
-            const size_t j = size_t(ty) * n + tx, i = size_t(iy) * size + ix;
-            if (!F.seen[j]) continue;
-            o.observed[i] = 0;
-            o.cls[i] = F.cls[j];
-            o.class_conf[i] = uint8_t(round_half_even(255 * F.conf[j]));
-            o.height_band[i] = F.bands[j];
-            if (std::isfinite(F.elev[j])) o.elevation[i] = int16_t(round_half_even(F.elev[j] * 100));
-            if (std::isfinite(F.sigma[j])) o.sigma[i] = uint8_t(std::min(std::max(round_half_even(F.sigma[j] * 100), 0.0), 254.0));
-            if (std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 255.0));
+            const size_t j = size_t(ty) * n + tx;
+            if (F.seen[j]) from[size_t(iy) * size + ix] = int32_t(j);
         }
-    // step: the neighbour (of 4) with the largest |difference|
+    for (size_t i = 0; i < M; ++i) {
+        if (from[i] < 0) continue;
+        const size_t j = size_t(from[i]);
+        o.observed[i] = F.observed[j];
+        o.cls[i] = F.cls[j];
+        o.class_conf[i] = uint8_t(round_half_even(255 * F.conf[j]));
+        o.height_band[i] = F.bands[j];
+        if (std::isfinite(F.elev[j])) {
+            o.elevation[i] = int16_t(round_half_even(F.elev[j] * 100));
+            o.elevation_conf[i] = F.elev_conf[j] > 0 ? uint8_t(std::max(round_half_even(255 * F.elev_conf[j]), 1.0)) : 0;
+        }
+        if (std::isfinite(F.sigma[j])) o.sigma[i] = uint8_t(std::min(std::max(round_half_even(F.sigma[j] * 100), 0.0), 254.0));
+        if (std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 254.0));
+    }
+    // step: the neighbour (of 4) with the largest |difference| of the smoothed height, or the raw step when larger
     const int D[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
     for (int y = 0; y < size; ++y)
         for (int x = 0; x < size; ++x) {
@@ -447,7 +678,12 @@ Out Memory::publish(const Pose& pose, double res, int size) const {
                     const double dd = double(nv) - o.elevation[i];
                     if (std::isnan(st) || std::fabs(dd) > std::fabs(st)) st = dd;
                 }
+            if (from[i] >= 0) {
+                const double raw = round_half_even(F.step[size_t(from[i])] * 100);
+                if (std::isfinite(raw) && (std::isnan(st) || std::fabs(raw) > std::fabs(st))) st = raw;
+            }
             if (std::isfinite(st)) o.step[i] = int8_t(std::min(std::max(st, -127.0), 127.0));
+            else o.elevation_conf[i] = 0;               // SPR.md §8: the step's confidence is the elevation's
         }
     return o;
 }

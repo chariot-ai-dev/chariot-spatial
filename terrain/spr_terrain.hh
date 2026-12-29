@@ -10,6 +10,12 @@
 // obstacle's ray ends at its band top). Forgetting by time AND distance (§6), movers within ~1 s. KERB from the FUSED
 // elevation (§8). Seen objects: 8-connected patches of fused static obstacle cells (§7).
 //
+// THE DIRECT EVIDENCE stands beside that smoothed map, and wins over it (terrain/README.md: every rule that leaves the
+// reference, why, and its test). Per cell: what the frames DIRECTLY saw there (a hazard, ground, or something
+// unresolved), when, and how surely. A hazard is published in the frame that sees it; only later direct ground
+// observations clear it. What a cell got only from its neighbours' kernels is INFERRED and says so. Evidence expires.
+// The map reports evidence. It gives no verdict of free space.
+//
 // Arrays are row-major [y][x] (SPR order: i = iy * size + ix). Nothing is compared across the window's border.
 #pragma once
 
@@ -40,6 +46,11 @@ struct Params {
     double mono_weight = 1.0, truth_weight = 1.0;
 
     // ---- not in the reference (terrain/README.md)
+    int hazard_hit = 3, hazard_max = 5;     // direct ground frames that clear a hazard: seen once, seen repeatedly
+    double mover_expire_s = 2.0;            // a mover not seen again: its cells become unknown (never floor)
+    double expire_s = 20.0, expire_m = 10.0;   // any evidence not seen again becomes unknown; < AGE's 25.5 s
+    double step_gate_m = 0.06;              // heights further apart than this (and 2 sigma) are not averaged
+    double drop_min_m = 0.35;               // a height step above this is STAIRS_OR_DROP, not KERB (SPR.md: 6-35 cm)
     double max_speed_mps = 4.0, max_yaw_rate = 6.0;   // more than this (and the slack) between two frames is a jump
     double jump_slack_m = 0.3, jump_slack_rad = 0.3;
 };
@@ -60,6 +71,8 @@ struct Frame {
     const uint8_t* points = nullptr;
     const uint8_t* sigma_z = nullptr;
     const uint8_t* cams = nullptr;
+    const uint8_t* elevation_conf = nullptr;   // 0 = the elevation is not known, whatever it says (null: all count)
+    const int8_t* step = nullptr;           // cm, the producer's own height step, -128 unknown (null: none)
     // Who made the frame, on which clock, in which run, with which calibration: a key the caller chooses. A memory
     // serves ONE stream: a frame of another is refused until reset().
     uint64_t stream = 0;
@@ -81,17 +94,27 @@ enum class Update : uint8_t {
 constexpr int kUpdateResults = 8;
 const char* to_string(Update u);
 
-// The window's fused layers (odometry-frame cells).
+// How long ago a frame DIRECTLY saw what the cell now says: frames, 0 = in the last one ... 253 (or more). The two
+// other values: inferred (only neighbours' kernels, never a direct observation of this) and never.
+constexpr uint8_t kMaxFramesSince = 253, kInferred = 254, kNever = 255;
+
+// The window's fused layers (odometry-frame cells). age, observed and conf belong to the evidence of the PUBLISHED class.
 struct Fused {
     std::vector<uint8_t> seen, cls, bands, kerb;
     std::vector<double> elev, sigma, conf, age, weight, dist_since;   // NaN / inf as the reference
+    std::vector<uint8_t> observed;          // frames since the direct observation; kInferred, kNever
+    std::vector<double> elev_conf, step;    // 0..1 (0: no direct height); m, the raw step at the cell (NaN: none)
+    std::vector<uint8_t> veto;              // 0 none, 1 seen but unresolved, 2 kerb, 3 drop, 4 obstacle or mover:
+                                            //   what publish() must not lose between two samples
 };
 
 // The fused grid in base_link (the SPR wc layout).
 struct Out {
     int size = 0;
     double res = 0, origin = 0;
-    std::vector<uint8_t> observed, cls, class_conf, height_band, sigma, age;   // sigma cm (255), age 0.1 s (255)
+    // observed: Fused::observed. age: 0.1 s since the direct observation (at most 254), 255 for an inferred cell.
+    std::vector<uint8_t> observed, cls, class_conf, height_band, sigma, age;   // sigma cm (255)
+    std::vector<uint8_t> elevation_conf;    // 0: the height is unknown or only inferred, or no step is known
     std::vector<int16_t> elevation;         // cm, -32768
     std::vector<int8_t> step;               // cm, -128
 };
@@ -108,8 +131,14 @@ public:
     Update update(const Frame& f, const Pose& pose, double t, bool mono = true);
     // Forget everything, the clock and the stream too: a new run, a relocalisation, another source.
     void reset();
-    Fused fused() const;
-    Out publish(const Pose& pose, double res = 0, int size = 0) const;
+    // now: the time to judge ages at, on the clock of the stamps. A stream that stopped does not move the memory's own
+    // clock, so a caller that publishes on a timer passes it. Default: the last stamp. Before the last stamp or not
+    // finite: the clocks do not agree, and nothing is known.
+    Fused fused() const { return fused(t_); }
+    Fused fused(double now) const;
+    // An invalid pose, resolution or size, or an incompatible `now`, gives a grid with every cell unknown.
+    Out publish(const Pose& pose, double res = 0, int size = 0) const { return publish(pose, res, size, t_); }
+    Out publish(const Pose& pose, double res, int size, double now) const;
     std::vector<Object> objects(int min_cells = 4) const;
 
     const Params& params() const { return p_; }
@@ -124,12 +153,37 @@ public:
     }
 
 private:
+    // A time and an odometer reading: when a kind of evidence was last seen.
+    struct Seen {
+        double t = -std::numeric_limits<double>::infinity(), d = -std::numeric_limits<double>::infinity();
+        bool ever() const { return t > -std::numeric_limits<double>::infinity(); }
+    };
+    // The direct evidence of one cell.
+    struct Cell {
+        Seen hazard, ground, unresolved;    // the last frame that directly saw each
+        Seen height, height_any;            // a direct height; any height, a neighbour's too
+        Seen step;
+        uint64_t f_hazard = 0, f_ground = 0, f_unresolved = 0;   // the same, as frame numbers
+        float hazard_conf = 0, step_m = 0;
+        uint8_t hazard_cls = 0, hazard_bands = 0;
+        uint8_t overhead = 0;               // the overhang band over the ground last seen here
+        uint8_t score = 0;                  // > 0: the hazard stands; direct ground frames count it down
+    };
+    enum Expiry : uint8_t { KEEP = 0, HEIGHT = 1, ALL = 2 };
+
     Update admit(const Frame& f, const Pose& pose, double t, bool mono) const;
     bool jumped(const Pose& pose, double dt) const;
     void shift_to(double x, double y);
     void forget(double dt, double dd);
+    bool fresh(const Seen& s, double now, double max_s) const {
+        return s.ever() && now - s.t <= max_s && odo_ - s.d <= p_.expire_m;
+    }
+    Expiry expiry(size_t i, double now) const;
+    void expire();
+    void clear_height(size_t i);
     std::vector<uint8_t> kerbs(const std::vector<double>& elev, const std::vector<double>& sigma,
-                               const std::vector<uint8_t>& ground, const std::vector<double>& bias2) const;
+                               const std::vector<uint8_t>& ground, const std::vector<double>& bias2,
+                               std::vector<double>& conf) const;
     size_t N() const { return size_t(p_.size) * size_t(p_.size); }
 
     std::vector<Cam> rig_;
@@ -143,6 +197,8 @@ private:
     double t_ = 0, odo_ = 0;
     bool have_xy_ = false;
     double last_x_ = 0, last_y_ = 0, last_yaw_ = 0;
+    std::vector<Cell> cells_;
+    uint64_t frame_ = 0;                    // accepted frames since reset()
     uint64_t stream_ = 0;
     bool mono_ = true;
     uint64_t counts_[kUpdateResults] = {};

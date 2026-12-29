@@ -1,0 +1,392 @@
+// FROZEN, a test's oracle only: terrain/spr_terrain.cc of aac8eb7 with nothing changed but this note, the include and the
+// namespace. It is the port that was cell for cell the numpy reference (metis-worlds semantic_world/terrain.py b9f4688).
+// It has known defects (terrain/README.md): nothing but //test may use it, and nobody fixes it.
+// spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. Statement for statement the numpy reference
+// (metis-worlds semantic_world/terrain.py b9f4688); its names are kept.
+#include "test/reference/terrain_reference.hh"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace ara::spr::terrain_reference {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr uint8_t FLOOR = 1, KERB = 2, RAMP = 4;
+constexpr uint8_t kBandBits[3] = {2, 4, 8};
+constexpr double kBandZ[3][2] = {{0.05, 0.40}, {0.40, 1.20}, {1.20, 2.20}};
+
+bool is_mover(int c) { return c == 9 || c == 10 || c == 11; }
+
+// The sparse kernel of BKI (Melkumyan & Ramos): 1 at d = 0, 0 (with zero slope) at d >= r.
+double sparse_kernel(double d, double r) {
+    if (!(d < r)) return 0.0;
+    double x = d / std::max(r, 1e-6);
+    x = std::min(std::max(x, 0.0), 1.0);
+    return (2 + std::cos(2 * kPi * x)) / 3 * (1 - x) + std::sin(2 * kPi * x) / (2 * kPi);
+}
+
+double wrap(double a) {                       // Python's (a + pi) % (2 pi) - pi
+    const double m = 2 * kPi, v = a + kPi;
+    return v - m * std::floor(v / m) - kPi;
+}
+
+// shift a [planes][n][n] window by whole cells: the new origin is (dx, dy) cells further; what enters is `fill`
+void shift(std::vector<double>& a, int n, long dx, long dy, double fill) {
+    const size_t N = size_t(n) * n, planes = a.size() / N;
+    std::vector<double> out(a.size(), fill);
+    if (std::labs(dx) < n && std::labs(dy) < n)
+        for (size_t p = 0; p < planes; ++p)
+            for (long y = 0; y < n; ++y) {
+                const long sy = y + dy;
+                if (sy < 0 || sy >= n) continue;
+                for (long x = 0; x < n; ++x) {
+                    const long sx = x + dx;
+                    if (sx < 0 || sx >= n) continue;
+                    out[p * N + size_t(y) * n + x] = a[p * N + size_t(sy) * n + sx];
+                }
+            }
+    a.swap(out);
+}
+
+double round_half_even(double v) { return std::nearbyint(v); }   // np.round (FE_TONEAREST)
+
+}  // namespace
+
+Memory::Memory(std::vector<Cam> rig, Params p) : rig_(std::move(rig)), p_(p) {
+    if (rig_.empty()) throw std::invalid_argument("terrain::Memory: no cameras");
+    for (const auto& c : rig_)
+        for (double v : {c.x, c.y, c.z, c.yaw_deg, c.pitch_deg})
+            if (!std::isfinite(v)) throw std::invalid_argument("terrain::Memory: a camera pose is not finite");
+    const size_t n = N();
+    prec_.assign(n, 0.0); pm_.assign(n, 0.0); bias2_.assign(n, 0.0); bw_.assign(n, 0.0); w_.assign(n, 0.0);
+    t_seen_.assign(n, -kInf); d_seen_.assign(n, -kInf); t_mover_.assign(n, -kInf);
+    L_.assign(3 * n, 0.0); Lm_.assign(3 * n, 0.0); alpha_.assign(size_t(kClasses) * n, p_.alpha0);
+}
+
+void Memory::shift_to(double x, double y) {
+    const int n = p_.size;
+    const long wx = long(std::floor(x / p_.res)) - n / 2, wy = long(std::floor(y / p_.res)) - n / 2;
+    if (!have_org_) { org_x_ = wx; org_y_ = wy; have_org_ = true; return; }
+    const long dx = wx - org_x_, dy = wy - org_y_;
+    if (!dx && !dy) return;
+    for (auto* a : {&prec_, &pm_, &bias2_, &bw_, &w_, &L_, &Lm_}) shift(*a, n, dx, dy, 0.0);
+    for (auto* a : {&t_seen_, &d_seen_, &t_mover_}) shift(*a, n, dx, dy, -kInf);
+    shift(alpha_, n, dx, dy, p_.alpha0);
+    org_x_ = wx; org_y_ = wy;
+}
+
+void Memory::forget(double dt, double dd) {
+    const double lam = std::pow(0.5, dt / p_.half_time_s + dd / p_.half_dist_m);
+    const double lam_m = std::pow(0.5, dt / p_.mover_half_s);
+    const size_t n = N();
+    for (auto& v : L_) v *= lam;
+    for (auto& v : Lm_) v *= lam_m;
+    const double a0 = p_.alpha0;
+    for (int c = 0; c < kClasses; ++c) {
+        const double l = is_mover(c) ? lam_m : lam;
+        double* a = alpha_.data() + size_t(c) * n;
+        for (size_t i = 0; i < n; ++i) a[i] = a0 + (a[i] - a0) * l;
+    }
+    for (auto& v : w_) v *= lam;
+    for (size_t i = 0; i < n; ++i) { prec_[i] *= lam; pm_[i] *= lam; }
+    const double q = (p_.drift_frac * dd) * (p_.drift_frac * dd);
+    if (q > 0)
+        for (size_t i = 0; i < n; ++i) {
+            if (prec_[i] > 0) {
+                const double newp = 1.0 / (1.0 / prec_[i] + q);
+                pm_[i] = pm_[i] / prec_[i] * newp;
+                prec_[i] = newp;
+            } else { prec_[i] = 0.0; pm_[i] = 0.0; }
+        }
+}
+
+void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
+    const double x0 = pose.x, y0 = pose.y, yaw = pose.yaw;
+    double dd = 0.0;
+    if (have_xy_) { dd = std::hypot(x0 - last_x_, y0 - last_y_); odo_ += dd; }
+    const double dt = have_t_ ? std::max(0.0, t - t_) : 0.0;
+    shift_to(x0, y0);
+    if (have_t_) forget(dt, dd);
+    t_ = t; have_t_ = true; last_x_ = x0; last_y_ = y0; have_xy_ = true;
+
+    // the measurements: observed cells with direct points, in row-major order
+    struct M { int cls; double conf; uint8_t band; bool has_e; double ez, sig, cx, cy, cz, zpt, rng, bias, R, X, Y, CX, CY;
+               long gx, gy; };
+    std::vector<M> ms;
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    const double w0 = mono ? p_.mono_weight : p_.truth_weight;
+    const int ncam = int(rig_.size());
+    for (uint32_t iy = 0; iy < f.height; ++iy)
+        for (uint32_t ix = 0; ix < f.width; ++ix) {
+            const size_t i = size_t(iy) * f.width + ix;
+            if (f.observed[i] != 0) continue;
+            if (f.points && f.points[i] == 0) continue;
+            M m{};
+            const double bx = f.ox + ix * f.res, by = f.oy + iy * f.res;
+            m.cls = f.cls[i];
+            m.conf = f.class_conf[i] / 255.0;
+            m.band = f.height_band[i];
+            const int16_t er = f.elevation ? f.elevation[i] : int16_t(-32768);
+            m.has_e = er != -32768;
+            m.ez = (m.has_e ? double(er) : 0.0) * 0.01;
+            if (f.sigma_z) m.sig = (f.sigma_z[i] == 255 ? p_.sigma_default * 100 : double(f.sigma_z[i])) * 0.01;
+            else m.sig = p_.sigma_default;
+            m.sig = std::max(m.sig, 0.01);
+            int ci = -1;
+            const uint8_t cb = f.cams ? f.cams[i] : 0;
+            for (int k = ncam - 1; k >= 0; --k) if ((cb >> k) & 1) ci = k;
+            if (ci < 0) {
+                const double ang = std::atan2(by, bx);
+                double best = kInf;
+                for (int k = 0; k < ncam; ++k) {
+                    const double d = std::fabs(wrap(ang - rig_[k].yaw_deg * kPi / 180.0));
+                    if (d < best) { best = d; ci = k; }
+                }
+            }
+            m.cx = rig_[ci].x; m.cy = rig_[ci].y; m.cz = rig_[ci].z;
+            m.zpt = m.has_e ? m.ez : 0.0;
+            m.rng = std::sqrt((bx - m.cx) * (bx - m.cx) + (by - m.cy) * (by - m.cy) + (m.cz - m.zpt) * (m.cz - m.zpt));
+            const double sin_dep = std::min(std::max((m.cz - m.zpt) / std::max(m.rng, 1e-3), 0.05), 1.0);
+            m.bias = mono ? p_.bias_frac * m.rng * sin_dep : 0.0;
+            m.R = std::min(std::max(0.5 * m.rng * p_.pix_rad / sin_dep, p_.support_min_cells * p_.res), p_.support_max_m);
+            m.X = x0 + c * bx - s * by; m.Y = y0 + s * bx + c * by;
+            m.CX = x0 + c * m.cx - s * m.cy; m.CY = y0 + s * m.cx + c * m.cy;
+            m.gx = long(std::floor(m.X / p_.res)) - org_x_; m.gy = long(std::floor(m.Y / p_.res)) - org_y_;
+            ms.push_back(m);
+        }
+    if (ms.empty()) return;
+
+    const long n = p_.size;
+    const size_t NN = N();
+    const int rmax = int(std::ceil(p_.support_max_m / p_.res));
+    for (int oxo = -rmax; oxo <= rmax; ++oxo)
+        for (int oyo = -rmax; oyo <= rmax; ++oyo) {
+            const double d = std::hypot(double(oxo), double(oyo)) * p_.res;
+            for (const auto& m : ms) {
+                const double k = sparse_kernel(d, m.R);
+                const long tx = m.gx + oxo, ty = m.gy + oyo;
+                if (!(k > 0) || tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+                const size_t ci = size_t(ty) * n + tx;
+                const double kk = k * w0;
+                w_[ci] += kk;
+                t_seen_[ci] = std::max(t_seen_[ci], t);
+                d_seen_[ci] = std::max(d_seen_[ci], odo_);
+                alpha_[size_t(m.cls) * NN + ci] += kk * m.conf;
+                if (m.has_e) {
+                    const double pe = kk / (m.sig * m.sig);
+                    prec_[ci] += pe; pm_[ci] += pe * m.ez;
+                    bias2_[ci] += kk * (m.bias * m.bias); bw_[ci] += kk;
+                }
+                const bool ground = m.cls >= FLOOR && m.cls <= RAMP, mover = is_mover(m.cls);
+                const bool obst = m.cls > RAMP && !mover;
+                for (int b = 0; b < 3; ++b) {
+                    const bool hit = (m.band & kBandBits[b]) != 0;
+                    if (obst && hit) L_[b * NN + ci] += kk * p_.l_hit;
+                    if (mover && hit) { Lm_[b * NN + ci] += kk * p_.l_hit; t_mover_[ci] = std::max(t_mover_[ci], t); }
+                    if (b < 2 && oxo == 0 && oyo == 0 && ground) L_[b * NN + ci] += kk * p_.l_free;
+                }
+            }
+        }
+    // carve along the camera rays (see the header)
+    const double step = 0.5 * p_.res, dl = 0.5 * w0 * p_.l_free;
+    for (const auto& m : ms) {
+        const bool ground = m.cls >= FLOOR && m.cls <= RAMP;
+        const double top = (m.band & 8) ? kBandZ[2][1] : (m.band & 4) ? kBandZ[1][1] : kBandZ[0][1];
+        const double zp = ground ? m.zpt : std::max(m.zpt, top);
+        const double horiz = std::hypot(m.X - m.CX, m.Y - m.CY);
+        const double stop = mono ? horiz - (p_.carve_margin_m + 2 * std::sqrt(m.sig * m.sig + m.bias * m.bias)) *
+                                                (horiz / std::max(m.rng, 1e-3))
+                                 : horiz - p_.res;
+        for (long i = 0;; ++i) {
+            const double sd = step + double(i) * step;
+            if (!(sd < stop)) break;
+            const double fr = sd / std::max(horiz, 1e-6);
+            const double zr = m.cz + fr * (zp - m.cz);
+            const double rx = m.CX + fr * (m.X - m.CX), ry = m.CY + fr * (m.Y - m.CY);
+            const long tx = long(std::floor(rx / p_.res)) - org_x_, ty = long(std::floor(ry / p_.res)) - org_y_;
+            if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+            for (int b = 0; b < 3; ++b)
+                if (zr >= kBandZ[b][0] && zr < kBandZ[b][1]) {
+                    L_[b * NN + size_t(ty) * n + tx] += dl;
+                    Lm_[b * NN + size_t(ty) * n + tx] += dl;
+                }
+        }
+    }
+    for (auto& v : L_) v = std::min(std::max(v, p_.l_min), p_.l_max);
+    for (auto& v : Lm_) v = std::min(std::max(v, p_.l_min), p_.l_max);
+}
+
+std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::vector<double>& sigma,
+                                   const std::vector<uint8_t>& ground, const std::vector<double>& bias2) const {
+    const int n = p_.size;
+    const size_t NN = N();
+    std::vector<uint8_t> kerb(NN, 0);
+    std::vector<double> e(NN);
+    for (size_t i = 0; i < NN; ++i) e[i] = ground[i] ? elev[i] : kNaN;
+    for (int axis = 0; axis < 2; ++axis) {
+        // sh(a, k)[i] = a[i + k] along the axis, wrapped (np.roll(a, -k))
+        auto at = [&](const std::vector<double>& a, int y, int x, int k) {
+            if (axis == 0) y = ((y + k) % n + n) % n; else x = ((x + k) % n + n) % n;
+            return a[size_t(y) * n + x];
+        };
+        std::vector<uint8_t> edge(NN, 0);
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                const double e0 = at(e, y, x, 0), e1 = at(e, y, x, 1);
+                const double st = e1 - e0;
+                if (!std::isfinite(st)) continue;
+                const double s0 = at(sigma, y, x, 0), s1 = at(sigma, y, x, 1);
+                const double s2 = std::sqrt(s1 * s1 + s0 * s0);
+                const double thr = std::max(p_.kerb_min_m, std::max(2 * s2, std::sqrt(std::max(at(bias2, y, x, 0), at(bias2, y, x, 1)))));
+                const bool low = std::fabs(e0 - at(e, y, x, -1)) < p_.kerb_flat_m &&
+                                 std::fabs(at(e, y, x, -1) - at(e, y, x, -2)) < p_.kerb_flat_m;
+                const bool high = std::fabs(at(e, y, x, 2) - e1) < p_.kerb_flat_m &&
+                                  std::fabs(at(e, y, x, 3) - at(e, y, x, 2)) < p_.kerb_flat_m;
+                if (std::fabs(st) >= thr && low && high) edge[size_t(y) * n + x] = 1;
+            }
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                if (!edge[size_t(y) * n + x]) continue;
+                kerb[size_t(y) * n + x] = 1;
+                const int yy = axis == 0 ? (y + 1) % n : y, xx = axis == 1 ? (x + 1) % n : x;   // both cells at the step
+                kerb[size_t(yy) * n + xx] = 1;
+            }
+    }
+    return kerb;
+}
+
+Fused Memory::fused() const {
+    const size_t NN = N();
+    Fused F;
+    F.seen.resize(NN); F.cls.resize(NN); F.bands.resize(NN); F.elev.resize(NN); F.sigma.resize(NN); F.conf.resize(NN);
+    F.age.resize(NN); F.weight = w_; F.dist_since.resize(NN);
+    std::vector<double> b2(NN);
+    std::vector<uint8_t> ground(NN), occ01(NN);
+    for (size_t i = 0; i < NN; ++i) {
+        const bool seen = w_[i] > p_.seen_weight, known = prec_[i] > 0;
+        F.seen[i] = seen;
+        F.elev[i] = known ? pm_[i] / prec_[i] : kNaN;
+        b2[i] = bw_[i] > 0 ? bias2_[i] / bw_[i] : 0.0;
+        F.sigma[i] = known ? std::sqrt(1.0 / prec_[i] + b2[i]) : kNaN;
+        double tot = 0, best = -kInf; int cls = 0;
+        for (int k = 0; k < kClasses; ++k) {
+            const double a = alpha_[size_t(k) * NN + i];
+            tot += a;
+            if (a > best) { best = a; cls = k; }
+        }
+        F.conf[i] = best / tot;
+        bool occ[3];
+        uint8_t bands = 0;
+        for (int b = 0; b < 3; ++b) {
+            occ[b] = L_[b * NN + i] > p_.occ_thresh || Lm_[b * NN + i] > p_.occ_thresh;
+            if (occ[b]) bands |= kBandBits[b];
+        }
+        const bool is_ground = seen && cls >= FLOOR && cls <= RAMP && !occ[0] && !occ[1];
+        if (is_ground) { bands |= 1; if (cls == KERB) cls = FLOOR; }
+        ground[i] = is_ground; occ01[i] = occ[0] || occ[1];
+        F.cls[i] = uint8_t(cls); F.bands[i] = bands;
+        F.age[i] = std::isfinite(t_seen_[i]) ? (have_t_ ? t_ : 0.0) - t_seen_[i] : kInf;
+        F.dist_since[i] = std::isfinite(d_seen_[i]) ? odo_ - d_seen_[i] : kInf;
+    }
+    F.kerb = kerbs(F.elev, F.sigma, ground, b2);
+    for (size_t i = 0; i < NN; ++i) {
+        uint8_t cls = F.kerb[i] ? KERB : F.cls[i];
+        if (F.seen[i] && occ01[i] && cls <= RAMP) {    // an occupied static band over ground: the best obstacle class
+            double best = -kInf; int oc = RAMP + 1;
+            for (int k = RAMP + 1; k < kClasses; ++k)
+                if (alpha_[size_t(k) * NN + i] > best) { best = alpha_[size_t(k) * NN + i]; oc = k; }
+            cls = uint8_t(oc);
+        }
+        F.cls[i] = F.seen[i] ? cls : 0;
+        if (!F.seen[i]) { F.conf[i] = 0.0; F.bands[i] = 0; }
+    }
+    return F;
+}
+
+std::vector<Object> Memory::objects(int min_cells) const {
+    const int n = p_.size;
+    const size_t NN = N();
+    std::vector<uint8_t> occ(NN);
+    for (size_t i = 0; i < NN; ++i)
+        occ[i] = (L_[i] > p_.occ_thresh || L_[NN + i] > p_.occ_thresh) && w_[i] > p_.seen_weight;
+    std::vector<int> lab(NN, 0);
+    std::vector<Object> out;
+    int nl = 0;
+    std::vector<size_t> stack, cells;
+    for (size_t i0 = 0; i0 < NN; ++i0) {
+        if (!occ[i0] || lab[i0]) continue;
+        ++nl; stack.assign(1, i0); lab[i0] = nl; cells.clear();
+        while (!stack.empty()) {
+            const size_t i = stack.back(); stack.pop_back(); cells.push_back(i);
+            const int y = int(i / n), x = int(i % n);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int yy = y + dy, xx = x + dx;
+                    if (yy < 0 || xx < 0 || yy >= n || xx >= n) continue;
+                    const size_t j = size_t(yy) * n + xx;
+                    if (occ[j] && !lab[j]) { lab[j] = nl; stack.push_back(j); }
+                }
+        }
+        if (int(cells.size()) < min_cells) continue;
+        double sx = 0, sy = 0, x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
+        for (size_t i : cells) {
+            const double X = (org_x_ + long(i % n) + 0.5) * p_.res, Y = (org_y_ + long(i / n) + 0.5) * p_.res;
+            sx += X; sy += Y; x0 = std::min(x0, X); x1 = std::max(x1, X); y0 = std::min(y0, Y); y1 = std::max(y1, Y);
+        }
+        const double k = double(cells.size());
+        out.push_back({sx / k, sy / k, (x1 - x0) / 2 + p_.res / 2, (y1 - y0) / 2 + p_.res / 2, int(cells.size())});
+    }
+    return out;
+}
+
+Out Memory::publish(const Pose& pose, double res, int size) const {
+    res = res > 0 ? res : p_.res;
+    size = size > 0 ? size : p_.size;
+    const Fused F = fused();
+    const int n = p_.size;
+    const size_t M = size_t(size) * size;
+    Out o;
+    o.size = size; o.res = res; o.origin = -0.5 * size * res + 0.5 * res;
+    o.observed.assign(M, 255); o.cls.assign(M, 0); o.class_conf.assign(M, 0); o.height_band.assign(M, 0);
+    o.sigma.assign(M, 255); o.age.assign(M, 255); o.elevation.assign(M, int16_t(-32768)); o.step.assign(M, int8_t(-128));
+    const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+    for (int iy = 0; iy < size; ++iy)
+        for (int ix = 0; ix < size; ++ix) {
+            const double bx = o.origin + ix * res, by = o.origin + iy * res;
+            const long tx = long(std::floor((pose.x + c * bx - s * by) / p_.res)) - org_x_;
+            const long ty = long(std::floor((pose.y + s * bx + c * by) / p_.res)) - org_y_;
+            if (!have_org_ || tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+            const size_t j = size_t(ty) * n + tx, i = size_t(iy) * size + ix;
+            if (!F.seen[j]) continue;
+            o.observed[i] = 0;
+            o.cls[i] = F.cls[j];
+            o.class_conf[i] = uint8_t(round_half_even(255 * F.conf[j]));
+            o.height_band[i] = F.bands[j];
+            if (std::isfinite(F.elev[j])) o.elevation[i] = int16_t(round_half_even(F.elev[j] * 100));
+            if (std::isfinite(F.sigma[j])) o.sigma[i] = uint8_t(std::min(std::max(round_half_even(F.sigma[j] * 100), 0.0), 254.0));
+            if (std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 255.0));
+        }
+    // step: the neighbour (of 4) with the largest |difference| (np.roll: nb[y][x] = e[y - d0][x - d1], wrapped)
+    const int D[4][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}};
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            const size_t i = size_t(y) * size + x;
+            const double e = o.elevation[i] == -32768 ? kNaN : double(o.elevation[i]);
+            double st = kNaN;
+            for (const auto& d : D) {
+                const int yy = ((y - d[0]) % size + size) % size, xx = ((x - d[1]) % size + size) % size;
+                const int16_t nv = o.elevation[size_t(yy) * size + xx];
+                const double dd = (nv == -32768 ? kNaN : double(nv)) - e;
+                if (std::isnan(st) || std::fabs(dd) > std::fabs(st)) st = dd;
+            }
+            if (std::isfinite(st)) o.step[i] = int8_t(std::min(std::max(st, -127.0), 127.0));
+        }
+    return o;
+}
+
+}  // namespace ara::spr::terrain_reference
