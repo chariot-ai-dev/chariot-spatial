@@ -1,8 +1,14 @@
 # test
 
-Unit and contract tests. All but `spr_compat_test`, `spr_range_test`, `spr_frame_test` and `spr_vt02_test` cover the terrain memory (`terrain/README.md`); `spr_malformed_test` covers both.
+Unit and contract tests. All but `spr_compat_test`, `spr_range_test`, `spr_frame_test` and `spr_vt02_test` cover the terrain memory (`terrain/README.md`); `spr_malformed_test` and `spr_sequence_test` cover the pairer too.
 
-`spr_malformed_test` and `spr_terrain_admission_test` are there for the sanitizers. A plain run proves little about reads out of bounds:
+`spr_sequence_test` runs random drives against exact truth: hazards of every class, partial views, moves and turns of less than a cell, dropped and corrupted frames. Its header states what must hold. The default is 40 sequences from seed 1. More by hand, for example 5000 from seed 1000:
+
+```sh
+bazel run -c opt //test:spr_sequence_test -- 5000 1000
+```
+
+`spr_malformed_test`, `spr_sequence_test` and `spr_terrain_admission_test` are there for the sanitizers. A plain run proves little about reads out of bounds:
 
 ```sh
 bazel test //test:all --copt=-fsanitize=address,undefined,float-cast-overflow --copt=-fno-sanitize-recover=all \

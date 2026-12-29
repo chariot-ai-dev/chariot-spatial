@@ -35,6 +35,14 @@ cc_test(
     deps = ["//spr:spr_frame", "//terrain:spr_terrain"],
 )
 
+# Random drives through both, against exact truth. By hand, more of them: test/README.md.
+cc_test(
+    name = "spr_sequence_test",
+    srcs = ["spr_sequence_test.cc", "frame_fixture.hh"],
+    copts = COPTS + ["-Wall", "-Wextra"],
+    deps = ["//spr:spr_frame", "//terrain:spr_terrain"],
+)
+
 # VT-02 (CH-VV-001): producer fixture against the consuming library, one incompatible condition per case.
 cc_test(
     name = "spr_vt02_test",
