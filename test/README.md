@@ -4,7 +4,7 @@ Unit and contract tests. All but `spr_compat_test`, `spr_range_test`, `spr_frame
 
 `spr_terrain_rule_test` holds the traces that once showed floor where a warning or "unknown" was owed. Each runs on the memory and on the integration.
 
-`spr_sequence_test` runs random drives through the integration, against an oracle of its own: exact polygons of what each input cell said, cut and replayed for the cells that are checked. Its header states the world and what must hold. The default is 24 sequences from seed 1. More by hand, for example 5000 from seed 1000:
+`spr_sequence_test` runs random drives through the integration, against an oracle of its own: exact polygons of what each input cell said, cut and replayed for the cells that are checked. A second oracle replays the same frames for each part of 2.5 cm and expects the exact class, confidence, bands, `OBSERVED` and `AGE`. Its header states the world and what must hold. The default is 24 sequences from seed 1. More by hand, for example 5000 from seed 1000:
 
 ```sh
 bazel run -c opt //test:spr_sequence_test -- 5000 1000

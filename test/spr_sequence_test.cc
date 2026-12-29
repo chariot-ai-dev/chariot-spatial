@@ -10,12 +10,19 @@
 //   - which pieces an object's box must hold.
 // The other way round: where the last five frames saw nothing but ground, near and wide, the cell must be clear.
 //
+// The polygons bound what may be shown. A second oracle says it exactly, on fewer cells: it plays the same frames for each
+// 2.5 cm part that the published cell reaches, as terrain/README.md writes the rule down, and expects the very class,
+// confidence, bands, OBSERVED and AGE: after one, three and five frames of ground, before and after an expiry, and in
+// slices of 2.5 and 3 cm. It skips a cell when a part may have left the window, or when an edge falls within 1e-7 cells
+// of another one (spr_terrain_rule_test asks those).
+//
 // The world: hazards of every class, still and moving, as points. The producer shows each input cell by the TRUE pose;
 // the map and the oracle get a pose with an error of a centimetre and half a degree. Views are partial, detections are
 // missed and invented, some cells are unresolved; bands are arbitrary. Frames are lost, corrupted, come from another
 // source or a wrong pose, singly and in runs, and up to three arrive at once. The memory is 4 m wide, so its rim lies in
 // the middle of what is seen, or 16 m with everything at the rim, where the input grid ends too. In some runs the chair
-// goes a centimetre to and fro over a boundary of the window. Periods of 0.05 to 0.5 s.
+// goes a centimetre to and fro over a boundary of the window. In every fifth run the ground has plateaus of 8 to 50 cm.
+// Some frames come without the layer POINTS. Periods of 0.05 to 0.5 s.
 //
 //   spr_sequence_test [sequences [first seed]]     default 24 from 1
 #include "test/map_fixture.hh"
@@ -25,7 +32,9 @@
 #include <cstdlib>
 #include <deque>
 #include <limits>
+#include <map>
 #include <random>
+#include <set>
 
 using namespace map_fixture;
 
@@ -61,8 +70,8 @@ constexpr double SLIVER = 1e-9;             // m2: 10 cm x 10 nm. The memory's o
 enum Said : uint8_t { NIL, GROUND, OPEN, KERB, DROP, STILL, MOVER };
 int rank(int s) { return s == KERB ? 2 : s == DROP ? 3 : s >= STILL ? 4 : 0; }
 int rank_of_class(int c) { return c == 2 ? 2 : c == 3 ? 3 : c > 4 ? 4 : 0; }
-struct Look { uint8_t said = NIL, bands = 0; };
-Look read(int cls, int conf, int band, int points) {        // points < 0: the frame has no such layer
+struct Look { uint8_t said = NIL, bands = 0, cls = 0; int16_t conf = 0; bool height = false; };     // conf -1: from a step
+Look told(int cls, int conf, int band, int points) {        // points < 0: the frame has no such layer
     if (cls == 2) return {KERB, uint8_t(band & 14)};
     if (cls == 3) return {DROP, uint8_t(band & 14)};
     if (cls > 4 || (band & 6)) return {uint8_t(cls >= 9 && cls <= 11 ? MOVER : STILL), uint8_t(band & 14 ? band & 14 : 2)};
@@ -71,8 +80,15 @@ Look read(int cls, int conf, int band, int points) {        // points < 0: the f
     if (!(band & 1)) return {OPEN, 0};                      // its points lie overhead only
     return {GROUND, uint8_t(band & 8)};
 }
+Look read(const Scene& s, size_t i, bool direct) {
+    Look l = told(s.cls[i], s.conf[i], s.band[i], direct ? s.pts[i] : -1);
+    l.cls = rank(l.said) == 4 && s.cls[i] <= 4 ? 13 : uint8_t(std::min<int>(s.cls[i], 13)); l.conf = s.conf[i];
+    l.height = s.elev[i] != NOEL && !(direct && s.pts[i] == 0);
+    return l;
+}
 
 struct Taken { t::Pose pose; double time, odo; std::vector<Look> cells; };
+#define SAME_LOOK(a, b) ((a).said == (b).said && (a).bands == (b).bands)
 struct Event { size_t frame; Look look; };
 struct Piece { Poly poly; std::vector<Event> past; int ground = 0; };       // past: newest first
 struct Verdict {
@@ -108,7 +124,7 @@ struct Oracle {
         };
         const Look first = at(f, ax, ay);
         bool same = true;
-        for (long y = ay; y <= by; ++y) for (long x = ax; x <= bx; ++x) { const Look l = at(f, x, y); same &= l.said == first.said && l.bands == first.bands; }
+        for (long y = ay; y <= by; ++y) for (long x = ax; x <= bx; ++x) { const Look l = at(f, x, y); same &= SAME_LOOK(l, first); }
         if (same) { add(p, first); return; }
         const double c = std::cos(f.pose.yaw), s = std::sin(f.pose.yaw), ux = c * f.pose.x + s * f.pose.y, uy = -s * f.pose.x + c * f.pose.y;
         for (long y = ay; y <= by; ++y)
@@ -187,17 +203,136 @@ struct Oracle {
     }
 };
 
+// The exact oracle: one part of 2.5 cm, played from the first frame on.
+struct Part {
+    static constexpr double SIDE = 0.025;
+    enum { NOTHING, CLEAR, LOOKED };
+    int state = NOTHING; long at = -1;                      // its last look that was no hazard
+    int score = 0;
+    std::array<long, 7> kind;                               // the last frame of each hazard, -1: none
+    std::array<std::array<long, 3>, 2> band;
+    bool sure = true;
+};
+struct Exact {
+    const Oracle& o;
+    std::map<std::pair<long, long>, Part> known;            // of the frames taken so far
+
+    static bool near_edge(double v) { return std::fabs(v - std::round(v)) < 1e-7; }
+    void expire(Part& p, double now, double odo) const {
+        if (!p.score) return;
+        bool any = false;
+        for (int k = KERB; k <= MOVER; ++k) {
+            long& f = p.kind[size_t(k)];
+            if (f >= 0 && !Oracle::counts(o.frames[size_t(f)], now, odo, k)) f = -1;
+            any |= f >= 0;
+        }
+        for (int m = 0; m < 2; ++m) for (long& f : p.band[size_t(m)]) if (f >= 0 && !Oracle::counts(o.frames[size_t(f)], now, odo, m ? MOVER : STILL)) f = -1;
+        if (!any) p.score = 0;
+    }
+    const Part& part(long ix, long iy) {
+        const auto [it, fresh] = known.try_emplace({ix, iy});
+        Part& p = it->second;
+        if (!fresh) return p;
+        p.kind.fill(-1); for (auto& b : p.band) b.fill(-1);
+        const double X = (double(ix) + 0.5) * SIDE(), Y = (double(iy) + 0.5) * SIDE();
+        for (size_t k = 0; k < o.frames.size(); ++k) {
+            const Taken& f = o.frames[k];
+            expire(p, f.time, f.odo);
+            const P2 q = Oracle::into(f, {X, Y});
+            const double c = std::cos(f.pose.yaw), s = std::sin(f.pose.yaw), turn = std::fabs(c) + std::fabs(s), hp = 0.5 * SIDE() / RES, h = hp * turn;
+            if (q.x + h < 0 || q.y + h < 0 || q.x - h > N || q.y - h > N) continue;
+            if (near_edge(q.x - h) || near_edge(q.x + h) || near_edge(q.y - h) || near_edge(q.y + h)) p.sure = false;
+            bool ground = true, open = false, hazard = false;
+            for (long y = long(std::floor(q.y - h)); y <= long(std::floor(q.y + h)); ++y)
+                for (long x = long(std::floor(q.x - h)); x <= long(std::floor(q.x + h)); ++x) {
+                    const Look l = Oracle::at(f, x, y);
+                    ground &= l.said == GROUND;             // ground must fill the box around the turned part
+                    if (l.said == NIL || l.said == GROUND) continue;
+                    // do the two squares overlap? along the part's own axes; along the cell's they do
+                    const double dx = double(x) + 0.5 - q.x, dy = double(y) + 0.5 - q.y, reach = hp + 0.5 * turn;
+                    const double u = std::fabs(c * dx - s * dy), v = std::fabs(s * dx + c * dy);
+                    if (std::fabs(u - reach) < 1e-7 || std::fabs(v - reach) < 1e-7) p.sure = false;
+                    if (u >= reach || v >= reach) continue;
+                    if (l.said == OPEN) { open = true; continue; }
+                    hazard = true;
+                    p.kind[l.said] = long(k);
+                    for (int b = 0; b < 3; ++b) if (l.bands & (2 << b)) p.band[l.said == MOVER][size_t(b)] = long(k);
+                }
+            if (hazard) { p.score = p.score ? 5 : 3; p.state = Part::NOTHING; }
+            if (open) { p.state = Part::LOOKED; p.at = long(k); }
+            if (hazard || open || !ground) continue;
+            if (p.score && --p.score) continue;
+            p.kind.fill(-1); for (auto& b : p.band) b.fill(-1);
+            p.state = Part::CLEAR; p.at = long(k);
+        }
+        return p;
+    }
+    static double SIDE() { return Part::SIDE; }
+
+    struct Says {
+        bool sure = true, clear = true;
+        int rank = 0; uint8_t bands = 0;
+        long hazard = -1, looked = -1, oldest = -1;         // the newest sight of that rank; the newest look; the oldest ground under it
+    };
+    void add(const Part& known_part, double now, Says& r) const {
+        Part p = known_part;
+        const double odo = o.frames.back().odo;
+        expire(p, now, odo);
+        r.sure &= p.sure;
+        const bool live = p.state != Part::NOTHING && Oracle::counts(o.frames[size_t(p.at)], now, odo, GROUND);
+        r.clear &= live && p.state == Part::CLEAR;
+        if (live) r.looked = std::max(r.looked, p.at);
+        if (!p.score) return;
+        r.clear = false;
+        for (int k = KERB; k <= MOVER; ++k) {
+            const long f = p.kind[size_t(k)];
+            if (f < 0) continue;
+            if (rank(k) > r.rank) { r.rank = rank(k); r.hazard = f; } else if (rank(k) == r.rank) r.hazard = std::max(r.hazard, f);
+            if (k < STILL) r.bands |= 1;
+        }
+        for (auto& m : p.band) for (int b = 0; b < 3; ++b) if (m[size_t(b)] >= 0) r.bands = uint8_t(r.bands | 2 << b);
+    }
+    // An output cell of side 2 h around (X, Y), turned by yaw.
+    Says cell(double X, double Y, double yaw, double h, double now) {
+        const double c = std::cos(yaw), s = std::sin(yaw), turn = std::fabs(c) + std::fabs(s), hp = 0.5 * SIDE();
+        Says r;
+        const long x0 = long(std::floor((X - h * turn) / SIDE())), x1 = long(std::floor((X + h * turn) / SIDE()));
+        const long y0 = long(std::floor((Y - h * turn) / SIDE())), y1 = long(std::floor((Y + h * turn) / SIDE()));
+        for (double v : {X - h * turn, X + h * turn, Y - h * turn, Y + h * turn}) if (near_edge(v / SIDE())) r.sure = false;
+        std::set<std::pair<long, long>> cells;
+        for (long y = y0; y <= y1; ++y)
+            for (long x = x0; x <= x1; ++x) {
+                const double dx = (double(x) + 0.5) * SIDE() - X, dy = (double(y) + 0.5) * SIDE() - Y;
+                const double u = std::fabs(c * dx + s * dy), v = std::fabs(-s * dx + c * dy), reach = h + hp * turn;
+                if (std::fabs(u - reach) < 1e-7 || std::fabs(v - reach) < 1e-7) r.sure = false;
+                if (u >= reach || v >= reach) continue;
+                add(part(x, y), now, r);
+                cells.insert({x >= 0 ? x / 4 : -((-x + 3) / 4), y >= 0 ? y / 4 : -((-y + 3) / 4)});
+            }
+        if (r.rank == 4 && !(r.bands & 14)) r.bands |= 2;
+        if (r.rank == 2 || r.rank == 3) r.bands |= 1;
+        if (r.clear)                                        // its age is that of the oldest ground in the memory's cells there
+            for (auto& [cx, cy] : cells)
+                for (long k = 0; k < 16; ++k) {
+                    const Part& p = part(cx * 4 + k % 4, cy * 4 + k / 4);
+                    r.sure &= p.sure;
+                    if (p.state == Part::CLEAR && Oracle::counts(o.frames[size_t(p.at)], now, o.frames.back().odo, GROUND)) r.oldest = r.oldest < 0 ? p.at : std::min(r.oldest, p.at);
+                }
+        return r;
+    }
+};
+
 // ---- the drives -------------------------------------------------------------
 
 struct Thing { std::vector<P2> points; double vx, vy; int cls, band, from, to; };
 struct Totals {
-    uint64_t sent = 0, taken = 0, bad = 0, lost = 0, cells = 0, clear = 0, warned = 0, owed_unknown = 0, must = 0, epochs = 0, moved = 0;
+    uint64_t sent = 0, taken = 0, bad = 0, lost = 0, cells = 0, clear = 0, warned = 0, owed_unknown = 0, must = 0, exact = 0, exact_clear = 0, exact_unknown = 0, epochs = 0, moved = 0;
     int worst = 0;
 };
 
 class Sequence {
 public:
-    Sequence(uint32_t seed, Totals& n) : g_(seed), seed_(seed), n_(n), rim_(seed % 4 == 0), tiny_(seed % 3 == 0),
+    Sequence(uint32_t seed, Totals& n) : g_(seed), seed_(seed), n_(n), rim_(seed % 4 == 0), tiny_(seed % 3 == 0), hilly_(seed % 5 == 2),
         period_(std::array<double, 4>{0.1, 0.1, 0.05, 0.5}[seed / 2 % 4]), chain_(kRig, [&] {
             t::Params p; p.size = rim_ ? N : 40; p.cadence.period_s = period_; return p; }()) {
         size_ = rim_ ? N : 40;
@@ -212,6 +347,11 @@ public:
             if (h.cls >= 9 && h.cls <= 11) { h.vx = real(-1, 1); h.vy = real(-1, 1); }
             things_.push_back(h);
         }
+        if (hilly_)
+            for (int k = 1 + pick(3); k > 0; --k) {
+                const double x = rim_ ? real(7.2, 8) : real(-2, 1.5), y = real(-2, 1.5);
+                hills_.push_back({x, x + real(0.2, 1.5), y, y + real(0.2, 1.5), std::array<int, 6>{8, 12, 15, 40, -20, -50}[size_t(pick(6))]});
+            }
     }
 
     void run() {
@@ -263,14 +403,22 @@ private:
         const Scene scene = look(s.cells);
         s.stamp = time_;
         uint64_t pub = chain_.now;
-        if (run_ == 0 && !calm_ && chance(0.03)) { run_ = 1 + pick(4); kind_ = pick(2); }       // a run of one wrong kind
+        if (run_ == 0 && !calm_ && chance(0.03)) {                                   // a run of one wrong kind
+            run_ = 1 + pick(4); kind_ = pick(3);
+            if (kind_ == 2) run_ = 6;               // or two jumps, another source without a pose for its third, a jump
+        }
         s.bad = !calm_ && (run_ > 0 || chance(0.15));
         int what = s.bad ? run_ > 0 ? kind_ : 2 + pick(8) : -1;
+        const int step = 6 - run_;                      // of that mixed run
+        const bool mixed = s.bad && run_ > 0 && kind_ == 2;
+        if (mixed) what = -1;
         if (run_ > 0) --run_;
         if (calm_) run_ = 0;
         const double nan = std::numeric_limits<double>::quiet_NaN();
         if (what == 0) { s.source = 1; if (chance(0.3)) s.pose.x = nan; }
         if (what == 1) { if (chance(0.2)) s.pose.x = nan; else { s.pose.y += 30; s.wild = true; } }
+        if (mixed && (step < 2 || step == 5)) { s.pose.y += 30; s.wild = true; }
+        else if (mixed) { s.source = 1; if (step == 4) s.pose.x = nan; }
         if (what == 2) s.stamp = pick(2) ? ~0ull : 0;
         if (what == 3) s.stamp = time_ + uint64_t(real(0.1, 4) * period_ * 1e9);       // not to be told from a sound one
         if (what == 4) s.stamp = uint64_t(g_()) << 32 | g_();
@@ -323,7 +471,8 @@ private:
         sound_ = 0;
         if (!accepted && had) {                         // a refused frame changes nothing
             const auto o = map().publish(used_);
-            fail(o.cls == before.cls && o.observed == before.observed && o.age == before.age && o.height_band == before.height_band, "a refused frame changed the map", 0, 0);
+            fail(o.cls == before.cls && o.observed == before.observed && o.age == before.age && o.height_band == before.height_band && o.class_conf == before.class_conf &&
+                 o.elevation == before.elevation && o.elevation_conf == before.elevation_conf && o.sigma == before.sigma && o.step == before.step, "a refused frame changed the map", 0, 0);
         }
         if (accepted) check();
     }
@@ -375,24 +524,54 @@ private:
                     else if (r < 0.054) o.band = 8;     // points overhead only
                     else if (r < 0.058) o.conf = 0;
                 }
+                if (hilly_ && o.elev != NOEL) {
+                    const double wx = true_.x + std::cos(true_.yaw) * x - std::sin(true_.yaw) * y, wy = true_.y + std::sin(true_.yaw) * x + std::cos(true_.yaw) * y;
+                    o.sigma = 1 + pick(3);
+                    if (!calm_) for (const auto& h : hills_) if (wx > h.x0 && wx < h.x1 && wy > h.y0 && wy < h.y1) o.elev = h.z;
+                }
                 s.set(i, o);
             }
         cells.assign(ff::CELLS, Look{});
-        for (size_t i = 0; i < ff::CELLS; ++i) if (!s.obs[i]) cells[i] = read(s.cls[i], s.conf[i], s.band[i], direct_ ? s.pts[i] : -1);
+        for (size_t i = 0; i < ff::CELLS; ++i) if (!s.obs[i]) cells[i] = read(s, i, direct_);
+        if (hilly_) steps(s, cells);
         return s;
+    }
+
+    // A step of 10 cm and three sigma between two neighbouring ground cells is a KERB on both, one above 35 cm a DROP.
+    void steps(const Scene& s, std::vector<Look>& cells) const {
+        std::vector<int> worst(cells.size(), 0);
+        auto ground = [&](size_t i) { return !s.obs[i] && s.cls[i] >= 1 && s.cls[i] <= 4 && s.elev[i] != NOEL && !(direct_ && s.pts[i] == 0); };
+        auto pair = [&](size_t i, size_t j) {
+            if (!ground(i) || !ground(j)) return;
+            const int d = std::abs(int(s.elev[i]) - int(s.elev[j]));
+            if (d < 10 || double(d) < 3 * (direct_ ? std::hypot(double(s.sz[i]), double(s.sz[j])) : std::hypot(5.0, 5.0))) return;      // 5 cm when no layer says
+            worst[i] = std::max(worst[i], d); worst[j] = std::max(worst[j], d);
+        };
+        for (size_t y = 0; y < size_t(N); ++y)
+            for (size_t x = 0; x < size_t(N); ++x) {
+                if (x + 1 < size_t(N)) pair(y * N + x, y * N + x + 1);
+                if (y + 1 < size_t(N)) pair(y * N + x, y * N + x + N);
+            }
+        for (size_t i = 0; i < cells.size(); ++i) {
+            const uint8_t said = worst[i] > 35 ? DROP : worst[i] ? KERB : NIL;
+            if (said != NIL && rank(said) > rank(cells[i].said)) { cells[i].said = said; cells[i].cls = said == DROP ? 3 : 2; cells[i].conf = -1; cells[i].bands = uint8_t(s.band[i] & 14); }
+        }
     }
 
     void check() {
         const Taken& last = oracle_.frames.back();
         const double odo = last.odo;
-        for (int j = 0; j < 2; ++j) {
+        Exact exact{oracle_, {}};
+        for (int j = 0; j < 3; ++j) {
+            res_ = j == 2 ? pick(2) ? 0.025 : 0.03 : RES;       // narrow slices at an offset
+            shown_ = j == 2 ? 80 : size_;
             t::Pose p = used_;
             double now = last.time;
             if (j) {
                 p.x += real(-0.1, 0.1); p.y += real(-0.1, 0.1); p.yaw += real(-0.25, 0.25);
                 now += pick(4) ? real(0, 2.5) : real(15, 21);
             }
-            const auto o = map().publish(p, 0, 0, now);
+            const auto o = j == 2 ? map().publish(p, res_, shown_, now) : map().publish(p, 0, 0, now);
             const auto boxes = map().objects(1, now);
             // cells near something that was not ground in the last frames, and a few others
             std::vector<size_t> all, some;
@@ -409,12 +588,59 @@ private:
             }
             for (int k = 0; k < 40 && !all.empty(); ++k) some.push_back(all[size_t(pick(int(all.size())))]);
             for (int k = 0; k < 10; ++k) add(some, rim_ ? real(7.1, 8) : real(-2, 2), rim_ ? real(-0.5, 0.5) : real(-2, 2));
-            for (size_t i : some) cell(o, boxes, i, p, now, odo);
+            if (j < 2) for (size_t i : some) cell(o, boxes, i, p, now, odo);
+            for (int k = 0; k < 12 && !some.empty(); ++k) exactly(o, exact, some[size_t(pick(int(some.size())))], p, now);
         }
     }
     void add(std::vector<size_t>& v, double x, double y) const {
-        const long ix = long(std::floor(x / RES)) + size_ / 2, iy = long(std::floor(y / RES)) + size_ / 2;
-        if (ix >= 0 && iy >= 0 && ix < size_ && iy < size_) v.push_back(size_t(iy) * size_t(size_) + size_t(ix));
+        const long ix = long(std::floor(x / res_)) + shown_ / 2, iy = long(std::floor(y / res_)) + shown_ / 2;
+        if (ix >= 0 && iy >= 0 && ix < shown_ && iy < shown_) v.push_back(size_t(iy) * size_t(shown_) + size_t(ix));
+    }
+
+    // Everything a published cell says of the direct evidence, against the exact oracle.
+    void exactly(const t::Out& o, Exact& exact, size_t i, const t::Pose& p, double now) {
+        const double bx = o.origin + double(i % size_t(shown_)) * res_, by = o.origin + double(i / size_t(shown_)) * res_, c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const P2 at{p.x + c * bx - s * by, p.y + s * bx + c * by};
+        if (oracle_.gone(at) >= 0) return;
+        const auto want = exact.cell(at.x, at.y, p.yaw, 0.5 * res_, now);
+        if (!want.sure) return;
+        ++n_.exact;
+        const long last = long(oracle_.frames.size()) - 1;
+        const bool heights = hilly_ && want.rank < 2 && (o.cls[i] == 2 || o.cls[i] == 3);       // a kerb of the smoothed heights
+        const long f = want.rank ? want.hazard : want.clear ? want.oldest : want.looked;
+        const double age = f < 0 ? 0 : (now - oracle_.frames[size_t(f)].time) * 10;
+        const bool dated = f >= 0 && o.observed[i] == std::min(253l, last - f) && std::fabs(double(o.age[i]) - std::min(254.0, age)) <= 0.5 + 1e-6;
+        if (want.rank) {
+            fail(rank_of_class(o.cls[i]) == want.rank || (want.rank == 2 && o.cls[i] == 3 && std::abs(int(o.step[i])) > 35), "exactly: class, rank", o.cls[i], want.rank);
+            fail(dated, "exactly: a warning's frames, and since its last sight", o.observed[i], double(last - f));
+            fail(o.height_band[i] == want.bands, "exactly: a warning's bands", o.height_band[i], want.bands);
+            const Taken& t = oracle_.frames[size_t(f)];     // class and confidence are those of a sight in that frame
+            const P2 q = Oracle::into(t, at);
+            bool same = false, height = false;
+            for (long y = long(std::floor(q.y)) - 2; y <= long(std::floor(q.y)) + 2; ++y)
+                for (long x = long(std::floor(q.x)) - 2; x <= long(std::floor(q.x)) + 2; ++x) {
+                    const Look l = Oracle::at(t, x, y);
+                    same |= rank(l.said) == want.rank && (l.cls == o.cls[i] || o.cls[i] == 3) && (l.conf < 0 ? o.class_conf[i] > 0 : l.conf == o.class_conf[i]);
+                }
+            fail(same, "exactly: class and confidence of no such sight", o.cls[i], o.class_conf[i]);
+            for (size_t k = size_t(f); k < oracle_.frames.size() && !height; ++k) {     // a height is not older than the warning
+                const P2 r = Oracle::into(oracle_.frames[k], at);
+                for (long y = long(std::floor(r.y)) - 3; y <= long(std::floor(r.y)) + 3; ++y)
+                    for (long x = long(std::floor(r.x)) - 3; x <= long(std::floor(r.x)) + 3; ++x) height |= Oracle::at(oracle_.frames[k], x, y).height;
+            }
+            fail(height || o.elevation_conf[i] == 0, "exactly: a height from before the warning", o.elevation[i], o.elevation_conf[i]);
+        } else if (heights) {
+        } else if (want.clear) {
+            ++n_.exact_clear;
+            fail(o.cls[i] == 1 || o.cls[i] == 4, "exactly: clear, and shown as", o.cls[i], 0);
+            fail(o.class_conf[i] > 0, "exactly: clear without a confidence", o.class_conf[i], 0);
+            fail(dated, "exactly: a clear cell's frames, and since its oldest ground", o.observed[i], double(last - f));
+        } else {
+            ++n_.exact_unknown;
+            fail(o.cls[i] == 0 || (f < 0 && rank_of_class(o.cls[i]) && o.observed[i] == 254), "exactly: unknown, and shown as", o.cls[i], o.observed[i]);
+            fail(f >= 0 ? dated : o.observed[i] >= 254 && o.age[i] == 255, "exactly: an unknown cell's frames, and since the last look", o.observed[i], f < 0 ? -1 : double(last - f));
+            fail(o.cls[i] || (o.class_conf[i] == 0 && o.elevation[i] == NOEL && o.elevation_conf[i] == 0 && o.step[i] == -128 && o.sigma[i] == 255), "exactly: an unknown cell says more", o.elevation[i], o.step[i]);
+        }
     }
 
     void cell(const t::Out& o, const std::vector<t::Object>& boxes, size_t i, const t::Pose& p, double now, double odo) {
@@ -439,11 +665,12 @@ private:
             fail(o.observed[i] >= std::min<size_t>(253, oracle_.frames.size() - 1 - v.oldest), "frames shown and since the oldest ground", o.observed[i], double(oracle_.frames.size() - 1 - v.oldest));
             fail(!v.over || (o.height_band[i] & 8), "an overhang not shown", o.height_band[i], 8);
         }
-        if (rank_of_class(o.cls[i]) && o.observed[i] < 254) {   // its age is that of a sight of its kind, here
+        if (rank_of_class(o.cls[i]) && o.observed[i] < 254 && !(hilly_ && o.cls[i] < 4)) {   // its age is that of a sight of its kind, here
             const double least = sight(out(0, 0), rank_of_class(o.cls[i]), now);
             fail(o.age[i] >= std::min(254.0, least * 10 - 0.51), "age shown and of the last such sight", o.age[i], least * 10);
         }
         // the other way: five frames of nothing but ground, and the place was in the window
+        if (hilly_ && (o.cls[i] == 2 || o.cls[i] == 3)) return;     // a kerb of the smoothed heights
         if (oracle_.frames.size() < 5 || gone >= long(oracle_.frames.size()) - 5) return;
         for (size_t k = oracle_.frames.size() - 5; k < oracle_.frames.size(); ++k) {
             const Taken& f = oracle_.frames[k];
@@ -470,7 +697,11 @@ private:
     std::mt19937 g_;
     uint32_t seed_;
     Totals& n_;
-    bool rim_, tiny_;
+    bool rim_, tiny_, hilly_;
+    struct Hill { double x0, x1, y0, y1; int z; };
+    std::vector<Hill> hills_;
+    double res_ = RES;
+    int shown_ = 0;
     double period_;
     Chain chain_;
     int size_ = 0;
@@ -493,9 +724,9 @@ int main(int argc, char** argv) {
     for (int k = 0; k < count; ++k) Sequence(first + uint32_t(k), n).run();
     auto u = [](uint64_t x) { return (unsigned long long)x; };
     std::printf("%d sequences from seed %u: %llu frames, %llu taken, %llu bad, %llu lost, %llu epochs, %llu relocations; %llu cells: %llu clear, "
-                "%llu owed a warning, %llu owed unknown, %llu had to be clear; at most %d sound frames refused in a row\n", count, first,
-                u(n.sent), u(n.taken), u(n.bad), u(n.lost), u(n.epochs), u(n.moved), u(n.cells), u(n.clear), u(n.warned), u(n.owed_unknown), u(n.must), n.worst);
-    if (count >= 24 && (n.clear < 5000 || n.warned < 3000 || n.owed_unknown < 3000 || n.must < 1000)) { ++bad_runs; std::printf("FAIL the sequences show too little\n"); }
+                "%llu owed a warning, %llu owed unknown, %llu had to be clear; %llu exactly: %llu clear, %llu unknown; at most %d sound frames refused in a row\n", count, first,
+                u(n.sent), u(n.taken), u(n.bad), u(n.lost), u(n.epochs), u(n.moved), u(n.cells), u(n.clear), u(n.warned), u(n.owed_unknown), u(n.must), u(n.exact), u(n.exact_clear), u(n.exact_unknown), n.worst);
+    if (count >= 24 && (n.clear < 5000 || n.warned < 3000 || n.owed_unknown < 3000 || n.must < 1000 || n.exact_clear < 5000 || n.exact_unknown < 5000 || n.exact - n.exact_clear - n.exact_unknown < 5000)) { ++bad_runs; std::printf("FAIL the sequences show too little\n"); }
     std::printf("%s (%d failures)\n", bad_runs ? "FAILED" : "PASSED", bad_runs);
     return bad_runs ? 1 : 0;
 }
