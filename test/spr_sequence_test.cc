@@ -287,7 +287,7 @@ private:
         if (what == 3) allowed_ = std::max(allowed_, 6);
         sound_ += !s.bad && !lost;
         held_.push_back(std::move(s));
-        if (held_.size() > 20) held_.pop_front();
+        if (held_.size() > 64) held_.pop_front();       // a lone chunk may wait in the pairer for 1 s
         if (!lost || half == 1) chain_.map.on_header(*held_.back().f.h);
         if (!lost || half == 2) chain_.map.on_chunk(0, held_.back().f.ref());
     }
