@@ -132,6 +132,64 @@ void named() {
     }
 }
 
+void pairing() {
+    int released = 0, delivered = 0;
+    auto rel = [&](frame::Part&) { ++released; };
+    auto count = [&](const frame::Header&, const std::vector<frame::Part>& p) { delivered += !p.empty(); };
+    auto restamp = [](Frame& f, uint64_t seq, uint64_t stamp, uint64_t pub) {
+        f.h->seq = f.ch().seq = seq; f.h->stamp_ns = f.ch().stamp_ns = stamp; f.h->pub_ns = f.ch().pub_ns = pub;
+    };
+    {   // a header without layers, and nothing else
+        frame::Pairer p(1, rel);
+        const frame::Header zero = system_spr_SprFrameHeader_init_zero;
+        p.on_header(zero); p.pump(1, count);
+        EXPECT(delivered == 0 && p.stats().paired == 0 && p.stats().bad_headers == 1, "an empty header paired");
+        auto f = build(); f.h->layers_count = 17; p.on_header(*f.h);
+        EXPECT(p.stats().bad_headers == 2, "a count beyond the array taken");
+    }
+    {   // stamps go forward; stale frames and other sources stay out; clear() starts over
+        frame::Pairer p(1, rel, 100);
+        auto give = [&](uint64_t seq, uint64_t stamp, uint64_t pub, uint64_t now, int source = 0) {
+            auto f = build(); restamp(f, seq, stamp, pub); f.h->source = system_spr_SprSource(source);
+            delivered = released = 0;
+            p.on_header(*f.h); p.on_chunk(0, f.ref()); p.pump(now, count);
+            EXPECT(released == 1, "seq %d: released %d times", int(seq), released);
+            return delivered;
+        };
+        EXPECT(give(7, 1000, 1000, 1050) == 1, "a sound frame");
+        EXPECT(give(8, 900, 1060, 1070) == 0 && p.stats().stamp_regress == 1, "a backward stamp delivered");
+        EXPECT(give(9, 1000, 1060, 1070) == 0 && p.stats().stamp_regress == 2, "a repeated stamp delivered");
+        EXPECT(give(10, 1100, 1100, 1201) == 0 && p.stats().stale == 1, "a stale frame delivered");
+        EXPECT(give(11, 1200, 1200, 1210, 1) == 0 && p.stats().other_source == 1, "truth after perception delivered");
+        EXPECT(give(12, 1300, 1300, 1310) == 1, "the next sound frame");
+        p.clear();
+        EXPECT(give(1, 5, 5, 6, 1) == 1, "a new run after clear()");
+        const uint64_t never = ~0ull;
+        EXPECT(give(2, 10, never, 20, 1) == 1, "a publish time in the future");
+    }
+    {   // what a chunk's own header says is checked against its length; a transport without sizes needs the pool's
+        auto f = build(); auto c = f.ref();
+        frame::Pairer p(1, rel);
+        c.size = f.size - 8; EXPECT(!p.on_chunk(0, c), "a short chunk taken");
+        c.size = 8; EXPECT(!p.on_chunk(0, c), "8 bytes taken");
+        c.size = 0; EXPECT(!p.on_chunk(0, c), "a chunk of unknown size taken");
+        c.data = nullptr; EXPECT(!p.on_chunk(0, c), "no data taken");
+        EXPECT(p.stats().bad_chunks == 4, "bad chunks %d", int(p.stats().bad_chunks));
+        frame::Pairer q(1, rel, 1000, f.size);
+        c = f.ref(); c.size = 0; EXPECT(q.on_chunk(0, c), "a chunk within the pool refused");
+        q.clear();
+    }
+    {   // halves that never meet do not pile up
+        frame::Pairer p(1, rel);
+        std::vector<Frame> v(100);
+        released = 0;
+        for (int i = 0; i < 100; ++i) { v[size_t(i)] = build(); restamp(v[size_t(i)], 100 + uint64_t(i), 1, ~0ull); p.on_chunk(0, v[size_t(i)].ref()); }
+        EXPECT(released == 100 - int(frame::Pairer::kMaxHeld), "released %d", released);
+        p.clear();
+        EXPECT(released == 100, "released %d after clear()", released);
+    }
+}
+
 // Several random faults at once in header, table and planes, then the memory on whatever passes.
 void random_mix() {
     std::mt19937 g(20261229);
@@ -183,6 +241,10 @@ void random_mix() {
         frame::View v;
         const auto e = frame::check_frame(h, f.parts(), &v);
         (e.empty() ? taken : refused)++;
+        frame::Pairer p(1, [](frame::Part&) {});
+        p.on_header(h); p.on_chunk(0, f.ref());
+        p.pump(1000, [&](const frame::Header& hh, const std::vector<frame::Part>& pp) { frame::View w; (void)frame::check_frame(hh, pp, &w); });
+        p.clear();
         if (!e.empty() || k % 8) continue;
         terrain::Memory m(rig, [] { terrain::Params q; q.size = 40; return q; }());
         terrain::Frame t;
@@ -228,6 +290,7 @@ void fused_keeps_the_contract() {
 
 int main() {
     named();
+    pairing();
     random_mix();
     fused_keeps_the_contract();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);

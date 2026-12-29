@@ -83,7 +83,7 @@ uint32_t conservative_class(uint32_t raw);
 constexpr uint32_t kMaxSide = 4096;
 
 // Every count of the header against the array it counts: a decoder bounds them, a header built in memory may not.
-// Returns "" or the first violation. make_view and check ask it before they read a list.
+// Returns "" or the first violation. on_header, make_view and check all ask it before they read a list.
 std::string check_counts(const Header& h);
 
 // Structural checks + the View. Returns "" or the first violation. Reads no byte beyond a part's ChunkRef::size.
@@ -107,33 +107,48 @@ std::string check_frame(const Header& h, const std::vector<Part>& parts, View* o
 
 struct PairStats {
     uint64_t headers = 0, chunks = 0, paired = 0, header_gaps = 0, chunk_gaps = 0,
-             unpaired = 0, stamp_regress = 0, bad_chunks = 0;
+             unpaired = 0, stamp_regress = 0, bad_chunks = 0,
+             bad_headers = 0,        // refused on arrival: a count beyond its array, or no layers
+             stale = 0,              // complete, but older than stale_ns: not delivered
+             other_source = 0;       // another SprSource than the first frame's: not delivered
     std::string last_error;
 };
 
+// One Pairer serves one producer, one run and one clock. A frame whose stamp is not after the last delivered one
+// (stamp_regress), that is complete but stale, or that names another source is counted and NOT delivered. A producer
+// that restarts its clock, a replay from the start or a change of source needs clear().
 class Pairer {
 public:
+    static constexpr size_t kMaxHeld = 64;   // halves held of each kind; the oldest is given up beyond it
     using Release = std::function<void(Part&)>;            // give a chunk back to its reader
     using OnFrame = std::function<void(const Header&, const std::vector<Part>&)>;
 
-    Pairer(size_t n_streams, Release release, uint64_t stale_ns = 1000000000ull)
-        : release_(std::move(release)), stale_ns_(stale_ns), last_chunk_seq_(n_streams, 0) {}
+    // pool_bytes: the size of the transport's allocation, for a transport that hands a chunk over without its size
+    // (ara::rds: size 0). Without it such a chunk is refused: its own header is no proof of how long it is.
+    Pairer(size_t n_streams, Release release, uint64_t stale_ns = 1000000000ull, uint32_t pool_bytes = 0)
+        : release_(std::move(release)), stale_ns_(stale_ns), pool_bytes_(pool_bytes), last_chunk_seq_(n_streams, 0) {}
 
     void on_header(const Header& h);
     // Takes ownership of the chunk (released after its frame, or when stale).
-    // Returns false (and releases it) if it is not an SPR chunk.
+    // Returns false (and releases it) if it is not an SPR chunk, or is shorter than it says.
     bool on_chunk(size_t stream, const ChunkRef& c);
-    // Hand every complete frame to `f` (in seq order), then release its parts;
-    // age out halves older than stale_ns.
+    // Hand every complete, fresh frame to `f` (in seq order), then release its parts;
+    // age out what is older than stale_ns.
     void pump(uint64_t now_ns, const OnFrame& f);
-    // Release everything held (shutdown).
+    // Release everything held and forget the last stamp, seq and source (shutdown, a new run). Keeps the counts.
     void clear();
 
     PairStats& stats() { return st_; }
 
 private:
+    bool old(uint64_t now_ns, uint64_t pub_ns) const { return now_ns > pub_ns && now_ns - pub_ns > stale_ns_; }
+    void drop(uint64_t seq);
+
     Release release_;
     uint64_t stale_ns_;
+    uint32_t pool_bytes_;
+    bool have_source_ = false;
+    uint32_t source_ = 0;
     std::vector<uint64_t> last_chunk_seq_;
     uint64_t last_hdr_seq_ = 0, last_stamp_ = 0;
     std::map<uint64_t, Header> headers_;

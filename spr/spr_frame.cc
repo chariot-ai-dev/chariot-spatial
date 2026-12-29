@@ -2,6 +2,7 @@
 
 #include "spr/spr_frame.hh"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -225,25 +226,50 @@ std::string check_frame(const Header& h, const std::vector<Part>& parts, View* o
 
 // ---- Pairer -------------------------------------------------------------------
 
+void Pairer::drop(uint64_t seq) {
+    headers_.erase(seq);
+    auto pt = parts_.find(seq);
+    if (pt == parts_.end()) return;
+    for (auto& p : pt->second) release_(p);
+    parts_.erase(pt);
+}
+
 void Pairer::on_header(const Header& h) {
     ++st_.headers;
+    std::string e = check_counts(h);
+    if (e.empty() && h.layers_count == 0) e = "header without layers";
+    if (!e.empty()) {
+        ++st_.bad_headers;
+        st_.last_error = "header seq " + std::to_string(h.seq) + ": " + e;
+        return;
+    }
     if (last_hdr_seq_ && h.seq != last_hdr_seq_ + 1)
         st_.header_gaps += h.seq > last_hdr_seq_ ? h.seq - last_hdr_seq_ - 1 : 1;
     last_hdr_seq_ = h.seq;
     headers_[h.seq] = h;
+    if (headers_.size() > kMaxHeld) {
+        ++st_.unpaired;
+        st_.last_error = "too many headers wait for their chunks";
+        drop(headers_.begin()->first);
+    }
 }
 
 bool Pairer::on_chunk(size_t stream, const ChunkRef& c) {
     Part p{c, stream, 0};
+    if (p.c.size == 0) p.c.size = pool_bytes_;   // the transport gave none: its pool's bound, or a refusal
     const auto* ch = static_cast<const SprChunkHeader*>(c.data);
-    if (!ch || ch->magic != kMagic) {
+    const char* bad = !ch ? "a chunk without data"
+                      : p.c.size < sizeof(SprChunkHeader) ? "a chunk shorter than its header, or of unknown size"
+                      : reinterpret_cast<uintptr_t>(ch) % alignof(SprChunkHeader) ? "a chunk that is not aligned"
+                      : ch->magic != kMagic ? "a chunk without the SPR magic"
+                      : ch->n_layers == 0 || ch->n_layers > kMaxLayers ? "a chunk with no layers or too many"
+                      : ch->total_bytes > p.c.size ? "a chunk that says more bytes than it holds" : nullptr;
+    if (bad) {
         ++st_.bad_chunks;
-        st_.last_error = "a chunk without the SPR magic";
+        st_.last_error = bad;
         release_(p);
         return false;
     }
-    // ara::rds Take gives a size of 0: the chunk's own header says its size
-    p.c.size = ch->total_bytes;
     p.n_layers = ch->n_layers;
     ++st_.chunks;
     if (stream >= last_chunk_seq_.size()) last_chunk_seq_.resize(stream + 1, 0);
@@ -251,6 +277,11 @@ bool Pairer::on_chunk(size_t stream, const ChunkRef& c) {
     if (last && ch->seq != last + 1) st_.chunk_gaps += ch->seq > last ? ch->seq - last - 1 : 1;
     last = ch->seq;
     parts_[ch->seq].push_back(p);
+    if (parts_.size() > kMaxHeld) {
+        ++st_.unpaired;
+        st_.last_error = "too many chunks wait for their headers";
+        drop(parts_.begin()->first);
+    }
     return true;
 }
 
@@ -262,7 +293,7 @@ void Pairer::pump(uint64_t now, const OnFrame& f) {
         if (pt != parts_.end())
             for (const auto& p : pt->second) have += p.n_layers;
         if (have < h.layers_count) {
-            if (now > h.pub_ns + stale_ns_) {
+            if (old(now, h.pub_ns)) {
                 ++st_.unpaired;
                 st_.last_error = "header seq " + std::to_string(it->first) + " lost its chunk(s)";
                 if (pt != parts_.end()) {
@@ -276,16 +307,29 @@ void Pairer::pump(uint64_t now, const OnFrame& f) {
             continue;
         }
         ++st_.paired;
-        if (h.stamp_ns <= last_stamp_) ++st_.stamp_regress;
-        last_stamp_ = h.stamp_ns;
-        f(h, pt->second);
+        const std::string seq = "header seq " + std::to_string(it->first);
+        if (have_source_ && uint32_t(h.source) != source_) {
+            ++st_.other_source;
+            st_.last_error = seq + " is of another source";
+        } else if (h.stamp_ns <= last_stamp_) {
+            ++st_.stamp_regress;
+            st_.last_error = seq + " has a stamp not after the last one";
+        } else if (old(now, h.pub_ns)) {
+            ++st_.stale;
+            st_.last_error = seq + " is stale";
+        } else {
+            last_stamp_ = h.stamp_ns;
+            source_ = uint32_t(h.source);
+            have_source_ = true;
+            f(h, pt->second);
+        }
         for (auto& p : pt->second) release_(p);
         parts_.erase(pt);
         it = headers_.erase(it);
     }
     for (auto pt = parts_.begin(); pt != parts_.end();) {
         const auto* ch = static_cast<const SprChunkHeader*>(pt->second.front().c.data);
-        if (now > ch->pub_ns + stale_ns_) {
+        if (old(now, ch->pub_ns)) {
             ++st_.unpaired;
             st_.last_error = "chunk seq " + std::to_string(pt->first) + " lost its header";
             for (auto& p : pt->second) release_(p);
@@ -301,6 +345,9 @@ void Pairer::clear() {
         for (auto& p : v) release_(p);
     parts_.clear();
     headers_.clear();
+    last_stamp_ = last_hdr_seq_ = 0;
+    std::fill(last_chunk_seq_.begin(), last_chunk_seq_.end(), 0);
+    have_source_ = false;
 }
 
 }  // namespace ara::spr::frame
