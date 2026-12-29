@@ -31,3 +31,8 @@ Spatial representation: SPR libraries, terrain, stereo.
 Through the chariot master (profile `spatial-scope`; guide `build` of the chariot skill). A developer build
 here needs an untracked `.bazelrc.user` from `chariot/scripts/lock.py dev-flags` that overrides `pero_theia` and
 `chariot_contracts`; then `bazel test //...`.
+
+## Licence
+
+Apache-2.0 ([LICENSE](LICENSE)). `terrain/spr_terrain.{cc,hh}` is a C++ port of `semantic_world/terrain.py` from
+[metis-worlds](https://github.com/metis-lang-dev/metis-worlds), Apache-2.0.
