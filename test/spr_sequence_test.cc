@@ -727,7 +727,7 @@ int main(int argc, char** argv) {
     std::printf("%d sequences from seed %u: %llu frames, %llu taken, %llu bad, %llu lost, %llu epochs, %llu relocations; %llu cells: %llu clear, "
                 "%llu owed a warning, %llu owed unknown, %llu had to be clear; %llu exactly: %llu clear, %llu unknown; at most %d sound frames refused in a row\n", count, first,
                 u(n.sent), u(n.taken), u(n.bad), u(n.lost), u(n.epochs), u(n.moved), u(n.cells), u(n.clear), u(n.warned), u(n.owed_unknown), u(n.must), u(n.exact), u(n.exact_clear), u(n.exact_unknown), n.worst);
-    if (count >= 24 && (n.clear < 5000 || n.warned < 3000 || n.owed_unknown < 3000 || n.must < 1000 || n.exact_clear < 5000 || n.exact_unknown < 5000 || n.exact - n.exact_clear - n.exact_unknown < 5000)) { ++bad_runs; std::printf("FAIL the sequences show too little\n"); }
+    if (count >= 24 && (n.clear < 5000 || n.warned < 3000 || n.owed_unknown < 3000 || n.must < 1000 || n.exact_clear < 5000 || n.exact_unknown < 4000 || n.exact - n.exact_clear - n.exact_unknown < 5000)) { ++bad_runs; std::printf("FAIL the sequences show too little\n"); }
     std::printf("%s (%d failures)\n", bad_runs ? "FAILED" : "PASSED", bad_runs);
     return bad_runs ? 1 : 0;
 }

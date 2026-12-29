@@ -183,7 +183,8 @@ then warns but clears nothing.
 **What counts as direct ground from a camera.** One pixel gives one point: the pixel is classified as floor, its ray meets
 the ground **inside this cell**, and that place is right to 2.5 cm in the chair's frame at the capture stamp. The bound
 takes in everything between the pixel and the cell: the error of the range or of the ground plane, extrinsics, pitch and
-roll at the capture, the stamp. `points` counts these pixels, and the ground bit of `height_band` is set. Not direct,
+roll at the capture, the stamp. The localisation error since then comes out of the same 2.5 cm (`terrain/README.md`,
+Limits). `points` counts these pixels, and the ground bit of `height_band` is set. Not direct,
 and so `points` 0 or an unseen cell: the pixel's footprint beyond its cell, a neighbour's or an interpolated value, and a
 cell that was looked up in the image (the `gather` lift, a BEV network), whatever class it got. A camera at a height h
 that puts its floor pixels on a plane misses by (d² + h²)/h per radian of pitch: at 0.66 m the 2.5 cm allow 0.21 degrees
