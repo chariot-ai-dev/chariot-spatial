@@ -128,5 +128,46 @@ class Tracks(unittest.TestCase):
         self.assertEqual((T.step([[]], (0, 0, 0)), T.finish()), ([[]], []))
 
 
+class ConstantErrors(unittest.TestCase):
+    BUDGET = dict(heading=math.radians(1) / 5, mount_yaw=math.radians(1), mount_xy=0.02, pitch=math.radians(1), time=0.05, fps=5.0)
+
+    def test_drift_as_seen_from_now(self):
+        P = np.column_stack([np.arange(11) * 0.2, np.zeros(11), np.zeros(11)])
+        d = F.drift(P, 10)
+        np.testing.assert_allclose(d[10], 0, atol=1e-12)
+        self.assertAlmostEqual(d[0, 2], -2.0)                               # 2 m of driving: the first heading is 2 rad per rad/m behind
+        self.assertAlmostEqual(d[0, 1], 2.0)                                # and its place 2 m back swings to the side: s^2/2
+
+    def test_a_turned_camera_moves_the_box_as_predicted(self):
+        q, v, e = box(0.3, 2.5, 0.4), view(), math.radians(0.5)
+        turned = dict(v, R=np.array([[math.cos(e), -math.sin(e), 0], [math.sin(e), math.cos(e), 0], [0, 0, 1]]) @ v["R"])
+        T = [F.Tracker([v]), F.Tracker([turned])]
+        for x in np.arange(-2, 2.1, 0.2):
+            ms = F.outlines(mask(q, v, (x, 0, 0)), v)
+            for t in T:
+                t.step([ms], (x, 0.0, 0.0))
+        a, b = (t.finish()[0] for t in T)
+        G = F.constant_errors(a, T[0].poses, 10, dict(F.NO_BUDGET, mount_yaw=e, fps=5.0))
+        np.testing.assert_allclose(G[:2, 0], [b["x"] - a["x"], b["y"] - a["y"]], atol=0.01)
+
+    def test_more_frames_do_not_shrink_them(self):
+        sd = []
+        for n in (11, 41):
+            T, (b,) = drive([box(0.0, 2.5, 0.0, 0.5, 0.4)], np.linspace(-1.5, 1.5, n))
+            G = F.constant_errors(b, T.poses, n // 2, dict(F.NO_BUDGET, mount_yaw=math.radians(1), fps=5.0))
+            sd.append((np.linalg.norm(G[:2]), math.sqrt(np.trace(b["cov"][:2, :2]))))
+        self.assertLess(abs(sd[1][0] / sd[0][0] - 1), 0.25)
+        self.assertLess(sd[1][1], 0.75 * sd[0][1])
+
+    def test_the_safe_distance(self):
+        T, (b,) = drive([box(0.0, 2.5, 0.0, 0.5, 0.4)], np.arange(-2, 2.1, 0.2))
+        a = F.near_surface(b, b["contact"], [0, 0], T.poses, 10)
+        c = F.near_surface(b, b["contact"], [0, 0], T.poses, 10, self.BUDGET)
+        self.assertEqual(a["near"], min(a["fit"], a["contact"]))
+        self.assertAlmostEqual(c["near"], min(c["fit"] - c["lasting"], c["contact"]))
+        self.assertGreater(c["sd"], a["sd"])
+        self.assertAlmostEqual(a["fit"], 2.3, delta=0.05)
+
+
 if __name__ == "__main__":
     unittest.main()
