@@ -1,6 +1,6 @@
 // spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. The smoothed map is a port of the numpy
 // reference (metis-worlds semantic_world/terrain.py b9f4688) and keeps its names. The rules that leave the reference
-// are marked [D1]..[D9] and listed in terrain/README.md.
+// are marked [D1]..[D10] and listed in terrain/README.md.
 #include "terrain/spr_terrain.hh"
 
 #include <algorithm>
@@ -322,10 +322,24 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             }
         }
         if (!m.hazard) continue;
-        if (j < 0) continue;
-        int32_t& o = worst[size_t(j)];
-        const uint8_t v = veto_of(m.hazard), vo = o < 0 ? 0 : veto_of(ms[size_t(o)].hazard);
-        if (o < 0 || v > vo || (v == vo && m.hazard_conf > ms[size_t(o)].hazard_conf)) o = int32_t(k);
+        // [D10] a turned frame's cells do not tile the memory's: a hazard takes every cell that its middle, half its side
+        // wide, reaches, so a wall has no holes and does not grow by its corners
+        const double turn = std::fabs(c) + std::fabs(s), h = 0.25 * f.res, hc = 0.5 * p_.res, reach = h * turn;
+        const double lim_f = h + hc * turn - 1e-6, lim_m = hc + reach - 1e-6;   // along the frame's and the memory's axes
+        const long ax = long(std::floor((m.X - reach) / p_.res)) - org_x_, bx = long(std::floor((m.X + reach) / p_.res)) - org_x_;
+        const long ay = long(std::floor((m.Y - reach) / p_.res)) - org_y_, by = long(std::floor((m.Y + reach) / p_.res)) - org_y_;
+        for (long ty = std::max(ay, 0L); ty <= std::min(by, n - 1); ++ty)
+            for (long tx = std::max(ax, 0L); tx <= std::min(bx, n - 1); ++tx) {
+                const double ex = (double(org_x_ + tx) + 0.5) * p_.res - m.X, ey = (double(org_y_ + ty) + 0.5) * p_.res - m.Y;
+                const bool reached = std::fabs(ex) < lim_m && std::fabs(ey) < lim_m &&
+                                     std::fabs(c * ex + s * ey) < lim_f && std::fabs(-s * ex + c * ey) < lim_f;
+                if (!reached && !(tx == m.gx && ty == m.gy)) continue;
+                const size_t q = size_t(ty * n + tx);
+                now[q] = HAZARD;
+                int32_t& o = worst[q];
+                const uint8_t v = veto_of(m.hazard), vo = o < 0 ? 0 : veto_of(ms[size_t(o)].hazard);
+                if (o < 0 || v > vo || (v == vo && m.hazard_conf > ms[size_t(o)].hazard_conf)) o = int32_t(k);
+            }
     }
     for (size_t q = 0; q < NN; ++q) {
         if (now[q] == NOTHING) continue;
@@ -612,13 +626,14 @@ std::vector<Object> Memory::objects(int min_cells) const {
                 }
         }
         if (int(cells.size()) < min_cells) continue;
-        double sx = 0, sy = 0, x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
+        // [D10] the box is the cells' own: its centre is the box's, its edges the outer edges of the cells
+        long x0 = n, x1 = -1, y0 = n, y1 = -1;
         for (size_t i : cells) {
-            const double X = (org_x_ + long(i % n) + 0.5) * p_.res, Y = (org_y_ + long(i / n) + 0.5) * p_.res;
-            sx += X; sy += Y; x0 = std::min(x0, X); x1 = std::max(x1, X); y0 = std::min(y0, Y); y1 = std::max(y1, Y);
+            const long x = long(i % n), y = long(i / n);
+            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
         }
-        const double k = double(cells.size());
-        out.push_back({sx / k, sy / k, (x1 - x0) / 2 + p_.res / 2, (y1 - y0) / 2 + p_.res / 2, int(cells.size())});
+        out.push_back({(double(2 * org_x_ + x0 + x1 + 1)) / 2 * p_.res, (double(2 * org_y_ + y0 + y1 + 1)) / 2 * p_.res,
+                       double(x1 - x0 + 1) / 2 * p_.res, double(y1 - y0 + 1) / 2 * p_.res, int(cells.size())});
     }
     return out;
 }
@@ -649,6 +664,28 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
             const size_t j = size_t(ty) * n + tx;
             if (F.seen[j]) from[size_t(iy) * size + ix] = int32_t(j);
         }
+    // [D10] ... unless a worse one touches it: no occupied, kerb, drop or unresolved cell falls between two samples
+    std::vector<double> dist(M, -1.0);      // -1: the cell under the centre
+    const double turn = std::fabs(c) + std::fabs(s), hs = 0.5 * p_.res, ho = 0.5 * res;
+    const double lim_o = ho + hs * turn - 1e-6, lim_s = hs + ho * turn - 1e-6;
+    for (size_t j = 0; j < F.veto.size(); ++j) {
+        if (F.veto[j] == V_NONE) continue;
+        const double X = (double(org_x_ + long(j % n)) + 0.5) * p_.res - pose.x, Y = (double(org_y_ + long(j / n)) + 0.5) * p_.res - pose.y;
+        const double bx = c * X + s * Y, by = -s * X + c * Y;
+        const auto lo = [&](double v) { return int(std::min(std::max(std::ceil((v - lim_o - o.origin) / res), 0.0), double(size))); };
+        const auto hi = [&](double v) { return int(std::min(std::max(std::floor((v + lim_o - o.origin) / res), -1.0), double(size - 1))); };
+        for (int iy = lo(by); iy <= hi(by); ++iy)
+            for (int ix = lo(bx); ix <= hi(bx); ++ix) {
+                const double dx = o.origin + ix * res - bx, dy = o.origin + iy * res - by;
+                if (std::fabs(c * dx - s * dy) >= lim_s || std::fabs(s * dx + c * dy) >= lim_s) continue;
+                const size_t i = size_t(iy) * size + ix;
+                const uint8_t had = from[i] < 0 ? uint8_t(V_NONE) : F.veto[size_t(from[i])];
+                const double d = std::hypot(dx, dy);
+                if (F.veto[j] > had || (F.veto[j] == had && dist[i] >= 0 && d < dist[i])) {
+                    from[i] = int32_t(j); dist[i] = d;
+                }
+            }
+    }
     for (size_t i = 0; i < M; ++i) {
         if (from[i] < 0) continue;
         const size_t j = size_t(from[i]);

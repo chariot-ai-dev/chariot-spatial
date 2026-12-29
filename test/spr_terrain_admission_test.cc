@@ -165,8 +165,22 @@ void random_frames() {
                 sound &= never || o.height_band[i] != 0;
             }
             CHECKF(sound, "run %d frame %d", run, k);
-            if (u == U::ACCEPTED) {
-                p = q;
+            if (u == U::ACCEPTED) {                 // nothing directly bad comes out as floor in its own frame
+                p = q; int lost = 0;
+                for (uint32_t iy = 0; iy < h; ++iy)
+                    for (uint32_t ix = 0; ix < w; ++ix) {
+                        const size_t i = size_t(iy) * w + ix;
+                        if (b[0][i] || (f.points && !b[4][i])) continue;
+                        const uint8_t cl = b[1][i];
+                        if (!(cl > 4 || cl == 2 || cl == 3 || cl == 0 || (b[3][i] & 6) || b[2][i] == 0)) continue;
+                        const double bx = f.ox + ix * f.res, by = f.oy + iy * f.res;
+                        const double fx = std::floor((bx - o.origin) / o.res + 0.5), fy = std::floor((by - o.origin) / o.res + 0.5);
+                        if (fx < 0 || fy < 0 || fx >= o.size || fy >= o.size) continue;
+                        // the window rolls in whole cells: its rim may lie outside the memory
+                        if (fx < 9 || fy < 9 || fx >= o.size - 9 || fy >= o.size - 9) continue;
+                        lost += plain_floor(o, size_t(fy) * size_t(o.size) + size_t(fx));
+                    }
+                CHECKF(lost == 0, "run %d frame %d: %d", run, k, lost);
             } else if (std::isfinite(at) && at > time) time = at;
         }
     }

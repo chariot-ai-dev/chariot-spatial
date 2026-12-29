@@ -119,6 +119,7 @@ struct Out {
     std::vector<int8_t> step;               // cm, -128
 };
 
+// An axis-aligned box in the odometry frame that holds every cell of the patch, to the cells' outer edges.
 struct Object { double cx, cy, half_x, half_y; int cells; };
 
 class Memory {
