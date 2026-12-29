@@ -144,6 +144,84 @@ void clearing() {
     }
 }
 
+// Any hazard renews the warning; only ground counts it down. Each kind keeps its own evidence and its own expiry.
+void mixed_hazards() {
+    const int kinds[] = {2, 3, 5, 9, 13};
+    for (int first : kinds)
+        for (int then : kinds)
+            for (int n : {1, 2, 5}) {
+                Run r; r.steps(strip(), 8);
+                r.step(only(hazard(first)));
+                t::Out o = r.steps(only(hazard(then)), n);
+                CHECK(o.observed[A] <= n && !plain_floor(o, A));
+                o = r.steps(strip(), 2);            // seen last 2 floor frames ago: 3 are needed
+                CHECKF(!plain_floor(o, A) && o.cls[A] > 1, "%d, then %d x %d, 2 floor frames: class %d", first, n, then, o.cls[A]);
+                const int more = frames_to_clear(r, strip());
+                CHECKF(more >= 3 && more <= 8, "%d, then %d x %d: gone after 2 + %d", first, n, then, more);
+            }
+    {   // the review's sequence: a person, two kerbs, one floor
+        Run r; r.steps(strip(), 8);
+        Obs p = hazard(9); r.step(only(p)); r.steps(only(hazard(2)), 2);
+        const auto o = r.step(only({}));
+        CHECKF(o.cls[A] == 9, "person, kerb, kerb, floor: class %d", o.cls[A]);
+    }
+    for (int cls : {9, 5, 3}) for (int n : {1, 8}) {    // the lesser hazard stands when the greater one expires
+        Run r; if (n == 1) r.steps(strip(), 8);     // to 0.7 s
+        r.steps(only(hazard(cls)), n);              // the last at 0.8 s, or 0.7 s without floor before it
+        r.time += 0.1 * (n == 8);
+        r.time = 2.7;
+        const int lesser = cls == 3 ? 2 : 3;
+        auto o = r.step(only(hazard(lesser, 77)));
+        CHECK(o.cls[A] == cls && o.observed[A] == 1 && o.age[A] == (n == 1 ? 19 : 20));
+        const double late = cls == 9 ? 2.81 : 20.9;
+        o = r.m.publish({}, 0, 0, late);
+        CHECKF(o.cls[A] == lesser && o.class_conf[A] == 77 && o.observed[A] == 0, "class %d expired: %d", cls, o.cls[A]);
+        r.time = late;
+        o = r.step(only({}));
+        CHECKF(o.cls[A] == lesser && o.observed[A] == 1, "class %d expired, one floor frame: %d", cls, o.cls[A]);
+        CHECK(!plain_floor(r.step(only({})), A));
+    }
+    {   // what expired counts no more: seen once afterwards, it is gone after 3 floor frames like any other
+        Run r; r.steps(only(hazard(9)), 8); r.steps(Scene(), 25); r.step(only(hazard(9)));
+        const int k = frames_to_clear(r, strip());
+        CHECKF(k == 3, "%d", k);
+    }
+    // of a wall and a person the last one seen is shown, and what both occupy
+    for (auto [was, is] : {std::pair{5, 9}, std::pair{9, 5}}) {
+        Obs low = hazard(was), body = hazard(is); low.band = 2; body.band = 4;
+        Run r; r.step(only(low));
+        r.step(only(body));
+        r.time = 1.9;                               // by then the smoothed map alone would say less
+        const auto o = r.step(Scene());
+        CHECKF(o.cls[A] == is && o.height_band[A] == 6, "%d, then %d: class %d bands %d", was, is, o.cls[A], o.height_band[A]);
+    }
+    // two input cells of 5 cm in one memory cell, in either order: the surer class, both bands; and unresolved beats ground
+    auto pair = [](Obs a, Obs b, bool turned, double later = 0) {
+        if (turned) std::swap(a, b);
+        Scene s; s.set(A, a).set(A + 1, b);
+        t::Frame f = s.frame(); f.res = 0.05; f.ox = AX - 0.025 - 0.05 * double(A % N); f.oy = AY - 0.05 * double(A / N);
+        t::Memory m(kRig);
+        CHECK(m.update(f, {}, 0) == t::Update::ACCEPTED);
+        if (later > 0) { CHECK(m.update(Scene().frame(), {}, later) == t::Update::ACCEPTED); }
+        return m.publish({});
+    };
+    for (bool turned : {false, true}) {
+        Obs sure = hazard(5, 200), vague = hazard(7, 90); sure.band = 2; vague.band = 4;
+        auto o = pair(sure, vague, turned);
+        CHECKF(o.cls[A] == 5 && o.class_conf[A] == 200 && o.height_band[A] == 6, "class %d confidence %d bands %d", o.cls[A], o.class_conf[A], o.height_band[A]);
+        CHECK(pair(sure, vague, turned, 12).height_band[A] == 6);   // the smoothed map has forgotten its hit
+        o = pair(unresolved(), {}, turned);
+        CHECKF(o.cls[A] == 0 && o.observed[A] == 0, "unresolved beside ground: class %d", o.cls[A]);
+    }
+    {   // the greater one that expires takes the floor of before with it, and does not come back
+        Run r; r.steps(strip(), 8); r.step(only(hazard(9))); r.step(only(hazard(2)));
+        auto o = r.steps(Scene(), 25);
+        CHECK(o.cls[A] == 2);
+        o = r.steps(only({}), 12);
+        CHECK(plain_floor(o, A));
+    }
+}
+
 void one_vote_a_frame() {
     // The reference took -0.2 from a cell for every 5 cm of every ray. Now one frame takes at most 0.4 and adds at most
     // 0.85: seven rays through a wall cell, eight times. Weights: L halves in 10 s.
@@ -357,6 +435,7 @@ int main() {
     objects_appear();
     unresolved_over_floor();
     clearing();
+    mixed_hazards();
     one_vote_a_frame();
     inferred();
     expires();

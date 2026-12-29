@@ -32,6 +32,17 @@ uint8_t veto_of(int cls) {
     return cls == KERB ? V_KERB : cls == DROP ? V_DROP : cls > RAMP ? V_OBSTACLE : V_NONE;
 }
 
+uint8_t veto_of_kind(int k) { return k == 0 ? V_KERB : k == 1 ? V_DROP : V_OBSTACLE; }
+
+// The parts of a cell that hold a hazard: PARTS a side.
+constexpr int PARTS = 4;
+constexpr uint16_t kWhole = 0xffff;
+uint64_t score_mask(uint16_t parts) {
+    uint64_t m = 0;
+    for (int b = 0; b < PARTS * PARTS; ++b) if (parts >> b & 1) m |= uint64_t(15) << 4 * b;
+    return m;
+}
+
 // How sure two heights differ, from their difference and its sigma: the confidence of a class made from a height step.
 double step_conf(double diff, double sigma) { return std::erf(std::fabs(diff) / (std::sqrt(2.0) * std::max(sigma, 1e-3))); }
 
@@ -87,6 +98,7 @@ void Memory::reset() {
     t_seen_.assign(n, -kInf); d_seen_.assign(n, -kInf); t_mover_.assign(n, -kInf);
     L_.assign(3 * n, 0.0); Lm_.assign(3 * n, 0.0); alpha_.assign(size_t(kClasses) * n, p_.alpha0);
     cells_.assign(n, Cell{});
+    hazards_.assign(n, Hazard{});
     have_org_ = have_t_ = have_xy_ = false;
     org_x_ = org_y_ = 0;
     t_ = odo_ = last_x_ = last_y_ = last_yaw_ = 0;
@@ -144,6 +156,7 @@ void Memory::shift_to(double x, double y) {
     for (auto* a : {&t_seen_, &d_seen_, &t_mover_}) shift(*a, n, dx, dy, -kInf);
     shift(alpha_, n, dx, dy, p_.alpha0);
     shift(cells_, n, dx, dy, Cell{});
+    shift(hazards_, n, dx, dy, Hazard{});
     org_x_ = wx; org_y_ = wy;
 }
 
@@ -173,13 +186,37 @@ void Memory::forget(double dt, double dd) {
         }
 }
 
-// [D4] What of a cell is too old to keep. A mover not seen again leaves the whole cell unknown: the floor seen before
-// it is no evidence of the floor after it.
+Memory::Kind Memory::kind_of(int cls) {
+    return cls == KERB ? K_KERB : cls == DROP ? K_DROP : cls > RAMP ? (is_mover(cls) ? K_MOVER : K_STATIC) : K_NONE;
+}
+
+// [D1] The worst kind with evidence that is still good. Of an obstacle and a mover, the one seen last, then the surer.
+Memory::Standing Memory::standing(size_t i, double now) const {
+    Standing s;
+    const Hazard& h = hazards_[i];
+    if (!h.score) return s;
+    for (int k = 0; k < K_NONE; ++k) {
+        const Evidence& e = h.kind[k];
+        if (!e.parts) continue;
+        if (!fresh(e.seen, now, k == K_MOVER ? p_.mover_expire_s : p_.expire_s)) { s.expired = true; continue; }
+        s.parts |= e.parts;
+        s.bands |= e.bands & kOccBands;
+        s.frame = std::max(s.frame, e.frame);
+        const Evidence* w = s.worst == K_NONE ? nullptr : &h.kind[s.worst];
+        if (!w || veto_of_kind(k) > veto_of_kind(s.worst) || e.frame > w->frame || (e.frame == w->frame && e.conf > w->conf)) s.worst = Kind(k);
+    }
+    if (s.worst != K_NONE) s.bands |= h.kind[s.worst].bands;
+    return s;
+}
+
+// [D4] What of a cell is too old to keep. A hazard that expires, a mover not seen again, takes with it the ground and
+// the smoothed map of its cell: the floor seen before it is no evidence of the floor after it.
 Memory::Expiry Memory::expiry(size_t i, double now) const {
     const Cell& e = cells_[i];
-    if (e.score > 0 && !fresh(e.hazard, now, is_mover(e.hazard_cls) ? p_.mover_expire_s : p_.expire_s)) return ALL;
-    if ((e.hazard.ever() || e.ground.ever() || e.unresolved.ever()) && !fresh(e.hazard, now, p_.expire_s) &&
-        !fresh(e.ground, now, p_.expire_s) && !fresh(e.unresolved, now, p_.expire_s)) return ALL;
+    const Standing s = standing(i, now);
+    if (s.expired) return ALL;
+    const bool any_direct = e.ground.ever() || e.unresolved.ever();
+    if (any_direct && s.worst == K_NONE && !fresh(e.ground, now, p_.expire_s) && !fresh(e.unresolved, now, p_.expire_s)) return ALL;
     const Seen any{t_seen_[i], d_seen_[i]};
     if (any.ever() && !fresh(any, now, p_.expire_s)) return ALL;
     if ((e.height.ever() && !fresh(e.height, now, p_.expire_s)) ||
@@ -200,6 +237,14 @@ void Memory::expire() {
         e.height = e.height_any = Seen{};
         if (x != ALL) continue;
         e = Cell{};
+        Hazard& h = hazards_[i];                        // the kinds that did not expire stand
+        uint16_t left = 0;
+        for (int k = 0; k < K_NONE; ++k) {
+            Evidence& v = h.kind[k];
+            if (v.parts && !fresh(v.seen, t_, k == K_MOVER ? p_.mover_expire_s : p_.expire_s)) v = Evidence{};
+            left |= v.parts;
+        }
+        h.score &= score_mask(left);
         w_[i] = 0.0; t_seen_[i] = d_seen_[i] = t_mover_[i] = -kInf;
         for (int b = 0; b < 3; ++b) L_[b * n + i] = Lm_[b * n + i] = 0.0;
         for (int c = 0; c < kClasses; ++c) alpha_[size_t(c) * n + i] = p_.alpha0;
@@ -304,13 +349,11 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     const size_t NN = N();
     auto cell_at = [&](long tx, long ty) -> long { return tx < 0 || ty < 0 || tx >= n || ty >= n ? -1 : ty * n + tx; };
 
-    // [D1] [D2] the direct evidence of this frame, one verdict per memory cell: a hazard, else unresolved, else ground
+    // [D1] [D2] what this frame's points directly say of the cell they lie in: a hazard, else unresolved, else ground
     enum Now : uint8_t { NOTHING = 0, GROUND = 1, UNRESOLVED = 2, HAZARD = 3 };
-    std::vector<uint8_t> now(NN, NOTHING);
-    std::vector<int32_t> worst(NN, -1);     // the hazard's measurement
-    std::vector<uint8_t> overhead(NN, 0);
-    for (size_t k = 0; k < ms.size(); ++k) {
-        const M& m = ms[k];
+    std::vector<uint8_t> now(NN, NOTHING), overhead(NN, 0);
+    std::vector<uint16_t> marked(NN, 0);    // the parts of each memory cell that this frame's hazards reach
+    for (const M& m : ms) {
         const long j = cell_at(m.gx, m.gy);
         if (j >= 0) {
             now[size_t(j)] = std::max<uint8_t>(now[size_t(j)], m.hazard ? HAZARD : m.cls == 0 || m.conf <= 0 ? UNRESOLVED : GROUND);
@@ -322,43 +365,78 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             }
         }
         if (!m.hazard) continue;
-        // [D10] a turned frame's cells do not tile the memory's: a hazard takes every cell that its middle, half its side
-        // wide, reaches, so a wall has no holes and does not grow by its corners
-        const double turn = std::fabs(c) + std::fabs(s), h = 0.25 * f.res, hc = 0.5 * p_.res, reach = h * turn;
-        const double lim_f = h + hc * turn - 1e-6, lim_m = hc + reach - 1e-6;   // along the frame's and the memory's axes
-        const long ax = long(std::floor((m.X - reach) / p_.res)) - org_x_, bx = long(std::floor((m.X + reach) / p_.res)) - org_x_;
-        const long ay = long(std::floor((m.Y - reach) / p_.res)) - org_y_, by = long(std::floor((m.Y + reach) / p_.res)) - org_y_;
-        for (long ty = std::max(ay, 0L); ty <= std::min(by, n - 1); ++ty)
-            for (long tx = std::max(ax, 0L); tx <= std::min(bx, n - 1); ++tx) {
-                const double ex = (double(org_x_ + tx) + 0.5) * p_.res - m.X, ey = (double(org_y_ + ty) + 0.5) * p_.res - m.Y;
-                const bool reached = std::fabs(ex) < lim_m && std::fabs(ey) < lim_m &&
-                                     std::fabs(c * ex + s * ey) < lim_f && std::fabs(-s * ex + c * ey) < lim_f;
-                if (!reached && !(tx == m.gx && ty == m.gy)) continue;
-                const size_t q = size_t(ty * n + tx);
-                now[q] = HAZARD;
-                int32_t& o = worst[q];
-                const uint8_t v = veto_of(m.hazard), vo = o < 0 ? 0 : veto_of(ms[size_t(o)].hazard);
-                if (o < 0 || v > vo || (v == vo && m.hazard_conf > ms[size_t(o)].hazard_conf)) o = int32_t(k);
-            }
-    }
-    for (size_t q = 0; q < NN; ++q) {
-        if (now[q] == NOTHING) continue;
-        Cell& e = cells_[q];
-        if (now[q] == UNRESOLVED) { e.unresolved = {t, odo_}; e.f_unresolved = frame_; continue; }
-        if (now[q] == GROUND) {
-            e.ground = {t, odo_}; e.f_ground = frame_; e.overhead = overhead[q];
-            if (e.score > 0) --e.score;
-            continue;
-        }
-        const M& m = ms[size_t(worst[q])];
-        // a lesser hazard does not replace a greater one at once: it counts it down, as ground does
-        if (e.score > 0 && veto_of(m.hazard) < veto_of(e.hazard_cls) && --e.score > 0) continue;
-        e.hazard = {t, odo_}; e.f_hazard = frame_;
-        e.hazard_cls = m.hazard; e.hazard_conf = float(m.hazard_conf);
+        // [D10] the hazard is somewhere in its input cell: it takes every part of a memory cell that this cell reaches
+        const double turn = std::fabs(c) + std::fabs(s), h = 0.5 * f.res, hp = 0.5 * p_.res / PARTS, reach = h * turn;
+        const double lim_f = h + hp * turn - 1e-6, lim_m = hp + reach - 1e-6;   // along the frame's and the memory's axes
+        const double pr = p_.res / PARTS;
+        const double lx = m.X - double(org_x_) * p_.res, ly = m.Y - double(org_y_) * p_.res;
+        const long np = n * PARTS;
+        const long ax = std::max(long(std::floor((lx - reach) / pr)), 0L), bx = std::min(long(std::floor((lx + reach) / pr)), np - 1);
+        const long ay = std::max(long(std::floor((ly - reach) / pr)), 0L), by = std::min(long(std::floor((ly + reach) / pr)), np - 1);
+        const Kind kind = kind_of(m.hazard);
         const uint8_t occ = m.band & kOccBands;
         // an obstacle occupies something: the low band when the producer names none
-        e.hazard_bands = veto_of(m.hazard) == V_OBSTACLE ? (occ ? occ : uint8_t(2)) : uint8_t(occ | 1);
-        e.score = uint8_t(std::min(e.score + p_.hazard_hit, p_.hazard_max));
+        const uint8_t bands = veto_of(m.hazard) == V_OBSTACLE ? (occ ? occ : uint8_t(2)) : uint8_t(occ | 1);
+        for (long ty = ay / PARTS; ty <= by / PARTS && ay <= by; ++ty)
+            for (long tx = ax / PARTS; tx <= bx / PARTS && ax <= bx; ++tx) {
+                uint16_t parts = 0;
+                for (long py = std::max(ay, ty * PARTS); py <= std::min(by, ty * PARTS + PARTS - 1); ++py)
+                    for (long px = std::max(ax, tx * PARTS); px <= std::min(bx, tx * PARTS + PARTS - 1); ++px) {
+                        const double ex = (double(px) + 0.5) * pr - lx, ey = (double(py) + 0.5) * pr - ly;
+                        if (std::fabs(ex) < lim_m && std::fabs(ey) < lim_m &&
+                            std::fabs(c * ex + s * ey) < lim_f && std::fabs(-s * ex + c * ey) < lim_f)
+                            parts = uint16_t(parts | 1u << ((py - ty * PARTS) * PARTS + px - tx * PARTS));
+                    }
+                if (!parts) continue;
+                const size_t q = size_t(ty * n + tx);
+                marked[q] |= parts;
+                Evidence& v = hazards_[q].kind[kind];
+                const bool first = v.frame != uint32_t(frame_) || v.seen.t != t;
+                if (first || float(m.hazard_conf) > v.conf) { v.cls = m.hazard; v.conf = float(m.hazard_conf); }
+                v.bands = first ? bands : uint8_t(v.bands | bands);
+                v.seen = {t, odo_}; v.frame = uint32_t(frame_);
+                v.parts |= parts;
+            }
+    }
+    // [D1] which input cells show nothing but ground
+    std::vector<uint8_t> clean(at.size(), 0);
+    for (size_t i = 0; i < at.size(); ++i)
+        if (at[i] >= 0) { const M& m = ms[size_t(at[i])]; clean[i] = !m.hazard && m.cls != 0 && m.conf > 0; }
+    // ... and whether they hold all of the square of half side `half` around a memory point (a turned square's box)
+    const double gx0 = f.ox - 0.5 * f.res, gy0 = f.oy - 0.5 * f.res;
+    auto covered = [&](double X, double Y, double half) {
+        const double dx = X - x0, dy = Y - y0, bx = c * dx + s * dy, by = -s * dx + c * dy;
+        const double r = half * (std::fabs(c) + std::fabs(s)) - 1e-6;
+        const double ax = std::floor((bx - r - gx0) / f.res), ex = std::floor((bx + r - gx0) / f.res);
+        const double ay = std::floor((by - r - gy0) / f.res), ey = std::floor((by + r - gy0) / f.res);
+        if (!(ax >= 0 && ay >= 0 && ex < f.width && ey < f.height)) return false;
+        for (uint32_t iy = uint32_t(ay); iy <= uint32_t(ey); ++iy)
+            for (uint32_t ix = uint32_t(ax); ix <= uint32_t(ex); ++ix)
+                if (!clean[size_t(iy) * f.width + ix]) return false;
+        return true;
+    };
+    const uint64_t hit_n = uint64_t(std::min(std::max(p_.hazard_hit, 1), 15)), max_n = uint64_t(std::min(std::max(p_.hazard_max, 1), 15));
+    for (size_t q = 0; q < NN; ++q) {
+        Cell& e = cells_[q];
+        if (now[q] == UNRESOLVED) { e.unresolved = {t, odo_}; e.f_unresolved = frame_; }
+        if (now[q] == GROUND) { e.ground = {t, odo_}; e.f_ground = frame_; e.overhead = overhead[q]; }
+        Hazard& h = hazards_[q];
+        if (!h.score && !marked[q]) continue;
+        // any hazard raises the parts it reaches; ground lowers the parts it covers whole, and no other
+        uint64_t score = 0;
+        uint16_t left = 0;
+        for (int b = 0; b < PARTS * PARTS; ++b) {
+            uint64_t v = h.score >> 4 * b & 15;
+            if (marked[q] >> b & 1) v = std::min(v + hit_n, max_n);
+            else if (v) {
+                const double px = (double(long(q) % n) + (b % PARTS + 0.5) / PARTS + double(org_x_)) * p_.res;
+                const double py = (double(long(q) / n) + (b / PARTS + 0.5) / PARTS + double(org_y_)) * p_.res;
+                v -= covered(px, py, 0.5 * p_.res / PARTS);
+            }
+            if (v) { score |= v << 4 * b; left = uint16_t(left | 1u << b); }
+        }
+        h.score = score;
+        for (Evidence& v : h.kind) v.parts &= left;
     }
 
     // the kernel, nearest offsets first: the first height to reach a cell is the nearest one
@@ -506,6 +584,7 @@ Fused Memory::fused(double now) const {
     F.seen.assign(NN, 0); F.cls.assign(NN, 0); F.bands.assign(NN, 0); F.elev.assign(NN, kNaN); F.sigma.assign(NN, kNaN);
     F.conf.assign(NN, 0.0); F.age.assign(NN, kInf); F.weight = w_; F.dist_since.assign(NN, kInf); F.kerb.assign(NN, 0);
     F.observed.assign(NN, kNever); F.elev_conf.assign(NN, 0.0); F.step.assign(NN, kNaN); F.veto.assign(NN, V_NONE);
+    F.support.assign(NN, 0); F.beside.assign(NN, 0);
     if (!have_t_ || !std::isfinite(now) || now < t_) return F;
 
     std::vector<double> b2(NN), kerb_conf(NN, 0.0);
@@ -532,13 +611,15 @@ Fused Memory::fused(double now) const {
         if (ground[i]) bands |= 1;                      // [D5] a KERB by votes stays one: it is a warning
         occ01[i] = occ[0] || occ[1];
         F.cls[i] = uint8_t(cls); F.bands[i] = bands;
+        if (old[i] == ALL) { ground[i] = occ01[i] = F.cls[i] = F.bands[i] = 0; }   // as expire() will leave it
     }
     F.kerb = kerbs(F.elev, F.sigma, ground, b2, kerb_conf);
 
     for (size_t i = 0; i < NN; ++i) {
         const Cell& e = cells_[i];
-        const bool standing = e.score > 0 && old[i] != ALL;
-        if (!F.seen[i] && !standing) { F.cls[i] = 0; F.bands[i] = 0; F.elev[i] = F.sigma[i] = kNaN; continue; }
+        const Standing st = standing(i, now);
+        const Hazard& h = hazards_[i];
+        if (!F.seen[i] && st.worst == K_NONE) { F.cls[i] = 0; F.bands[i] = 0; F.elev[i] = F.sigma[i] = kNaN; continue; }
         F.seen[i] = 1;
 
         // the smoothed map's class
@@ -560,12 +641,20 @@ Fused Memory::fused(double now) const {
         if (cls == 0) { by = &e.unresolved; frame = e.f_unresolved; }
         else if (veto_of(cls) == V_NONE) { by = &e.ground; frame = e.f_ground; }
         else if (cls == KERB && F.kerb[i]) by = &e.height;
-        else if (veto_of(e.hazard_cls) == veto_of(cls)) { by = &e.hazard; frame = e.f_hazard; }
-        if (standing && veto_of(e.hazard_cls) >= veto_of(cls)) {   // [D1] the direct hazard wins
-            cls = e.hazard_cls;
-            F.conf[i] = e.hazard_conf;
-            F.bands[i] = uint8_t((F.bands[i] & kOccBands) | e.hazard_bands);
-            by = &e.hazard; frame = e.f_hazard;
+        else { const Evidence& v = h.kind[kind_of(cls)]; by = &v.seen; frame = v.frame; }
+        bool of_hazard = false;
+        F.support[i] = kWhole;
+        if (st.worst != K_NONE && veto_of_kind(st.worst) >= veto_of(cls)) {   // [D1] the direct hazard wins
+            const Evidence& v = h.kind[st.worst];
+            cls = v.cls;
+            F.conf[i] = v.conf;
+            F.bands[i] = uint8_t((F.bands[i] & kOccBands) | st.bands);
+            by = &v.seen; frame = v.frame; of_hazard = true;
+            // [D10] it is where it was seen, and the rest of the cell is what was seen there
+            if (!F.kerb[i]) {
+                F.support[i] = st.parts;
+                F.beside[i] = old[i] != ALL && fresh(e.ground, now, p_.expire_s) && e.f_ground >= st.frame && e.f_ground >= e.f_unresolved;
+            }
         } else if (veto_of(cls) == V_NONE && e.f_unresolved > e.f_ground) {   // [D1] seen since, and not resolved
             cls = 0;
             F.conf[i] = 0.0;
@@ -589,7 +678,7 @@ Fused Memory::fused(double now) const {
         }
 
         // [D1] a height from before the hazard, or from its neighbours, does not describe the hazard
-        const double since_t = by == &e.hazard || by == &e.unresolved ? by->t : -kInf;
+        const double since_t = of_hazard || by == &e.unresolved ? by->t : -kInf;
         if (e.height.t < since_t) F.elev[i] = F.sigma[i] = kNaN;
         if (std::isfinite(F.elev[i]) && e.height.ever())
             F.elev_conf[i] = std::pow(0.5, (now - e.height.t) / p_.half_time_s + (odo_ - e.height.d) / p_.half_dist_m);
@@ -605,8 +694,7 @@ std::vector<Object> Memory::objects(int min_cells) const {
     std::vector<uint8_t> occ(NN);
     for (size_t i = 0; i < NN; ++i)
         occ[i] = ((L_[i] > p_.occ_thresh || L_[NN + i] > p_.occ_thresh) && w_[i] > p_.seen_weight) ||
-                 (cells_[i].score > 0 && veto_of(cells_[i].hazard_cls) == V_OBSTACLE && !is_mover(cells_[i].hazard_cls) &&
-                  (cells_[i].hazard_bands & kStaticBands));   // [D1]
+                 (hazards_[i].kind[K_STATIC].parts && (hazards_[i].kind[K_STATIC].bands & kStaticBands));   // [D1]
     std::vector<int> lab(NN, 0);
     std::vector<Object> out;
     int nl = 0;
@@ -626,14 +714,20 @@ std::vector<Object> Memory::objects(int min_cells) const {
                 }
         }
         if (int(cells.size()) < min_cells) continue;
-        // [D10] the box is the cells' own: its centre is the box's, its edges the outer edges of the cells
-        long x0 = n, x1 = -1, y0 = n, y1 = -1;
+        // [D10] the box holds the parts where the thing was directly seen, and the whole of a cell only the smoothed map
+        // calls occupied. In parts of a cell, from the window's corner.
+        long x0 = n * PARTS, x1 = -1, y0 = n * PARTS, y1 = -1;
         for (size_t i : cells) {
-            const long x = long(i % n), y = long(i / n);
-            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+            const uint16_t parts = hazards_[i].kind[K_STATIC].parts ? hazards_[i].kind[K_STATIC].parts : kWhole;
+            for (int b = 0; b < PARTS * PARTS; ++b) {
+                if (!(parts >> b & 1)) continue;
+                const long x = long(i % n) * PARTS + b % PARTS, y = long(i / n) * PARTS + b / PARTS;
+                x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+            }
         }
-        out.push_back({(double(2 * org_x_ + x0 + x1 + 1)) / 2 * p_.res, (double(2 * org_y_ + y0 + y1 + 1)) / 2 * p_.res,
-                       double(x1 - x0 + 1) / 2 * p_.res, double(y1 - y0 + 1) / 2 * p_.res, int(cells.size())});
+        const double half = 0.5 * p_.res / PARTS;
+        out.push_back({(double(2 * PARTS * org_x_ + x0 + x1 + 1)) * half, (double(2 * PARTS * org_y_ + y0 + y1 + 1)) * half,
+                       double(x1 - x0 + 1) * half, double(y1 - y0 + 1) * half, int(cells.size())});
     }
     return out;
 }
@@ -655,6 +749,7 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
     const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
 
     std::vector<int32_t> from(M, -1);       // the memory cell an output cell shows: the one under its centre
+    std::vector<uint8_t> beside(M, 0);      // ... its ground, not its hazard: the output cell reaches no part with one
     for (int iy = 0; iy < size; ++iy)
         for (int ix = 0; ix < size; ++ix) {
             const double bx = o.origin + ix * res, by = o.origin + iy * res;
@@ -662,12 +757,24 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
             const long ty = long(std::floor((pose.y + s * bx + c * by) / p_.res)) - org_y_;
             if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
             const size_t j = size_t(ty) * n + tx;
-            if (F.seen[j]) from[size_t(iy) * size + ix] = int32_t(j);
+            if (F.seen[j]) { from[size_t(iy) * size + ix] = int32_t(j); beside[size_t(iy) * size + ix] = F.beside[j]; }
         }
     // [D10] ... unless a worse one touches it: no occupied, kerb, drop or unresolved cell falls between two samples
     std::vector<double> dist(M, -1.0);      // -1: the cell under the centre
     const double turn = std::fabs(c) + std::fabs(s), hs = 0.5 * p_.res, ho = 0.5 * res;
     const double lim_o = ho + hs * turn - 1e-6, lim_s = hs + ho * turn - 1e-6;
+    const double hp = hs / PARTS, lim_op = ho + hp * turn - 1e-6, lim_sp = hp + ho * turn - 1e-6;
+    // does the hazard of memory cell j reach the output cell whose centre lies (dx, dy) from j's, along the memory's axes?
+    auto reaches = [&](size_t j, double dx, double dy) {
+        if (F.support[j] == kWhole) return true;
+        for (int b = 0; b < PARTS * PARTS; ++b) {
+            if (!(F.support[j] >> b & 1)) continue;
+            const double ex = dx - (2 * (b % PARTS) + 1 - PARTS) * hp, ey = dy - (2 * (b / PARTS) + 1 - PARTS) * hp;
+            if (std::fabs(ex) < lim_sp && std::fabs(ey) < lim_sp && std::fabs(c * ex + s * ey) < lim_op && std::fabs(-s * ex + c * ey) < lim_op)
+                return true;
+        }
+        return false;
+    };
     for (size_t j = 0; j < F.veto.size(); ++j) {
         if (F.veto[j] == V_NONE) continue;
         const double X = (double(org_x_ + long(j % n)) + 0.5) * p_.res - pose.x, Y = (double(org_y_ + long(j / n)) + 0.5) * p_.res - pose.y;
@@ -677,12 +784,13 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
         for (int iy = lo(by); iy <= hi(by); ++iy)
             for (int ix = lo(bx); ix <= hi(bx); ++ix) {
                 const double dx = o.origin + ix * res - bx, dy = o.origin + iy * res - by;
-                if (std::fabs(c * dx - s * dy) >= lim_s || std::fabs(s * dx + c * dy) >= lim_s) continue;
+                const double mx = c * dx - s * dy, my = s * dx + c * dy;
+                if (std::fabs(mx) >= lim_s || std::fabs(my) >= lim_s || !reaches(j, mx, my)) continue;
                 const size_t i = size_t(iy) * size + ix;
-                const uint8_t had = from[i] < 0 ? uint8_t(V_NONE) : F.veto[size_t(from[i])];
+                const uint8_t had = from[i] < 0 || beside[i] ? uint8_t(V_NONE) : F.veto[size_t(from[i])];
                 const double d = std::hypot(dx, dy);
                 if (F.veto[j] > had || (F.veto[j] == had && dist[i] >= 0 && d < dist[i])) {
-                    from[i] = int32_t(j); dist[i] = d;
+                    from[i] = int32_t(j); dist[i] = d; beside[i] = 0;
                 }
             }
     }
@@ -693,12 +801,24 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
         o.cls[i] = F.cls[j];
         o.class_conf[i] = uint8_t(round_half_even(255 * F.conf[j]));
         o.height_band[i] = F.bands[j];
+        if (beside[i]) {
+            const Cell& e = cells_[j];
+            const double* a = &alpha_[j];
+            double tot = 0;
+            for (int k = 0; k < kClasses; ++k) tot += a[size_t(k) * F.cls.size()];
+            const uint8_t g = a[size_t(RAMP) * F.cls.size()] > a[size_t(FLOOR) * F.cls.size()] ? RAMP : FLOOR;
+            o.observed[i] = uint8_t(std::min<uint64_t>(frame_ - e.f_ground, kMaxFramesSince));
+            o.cls[i] = g;
+            o.class_conf[i] = uint8_t(round_half_even(255 * a[size_t(g) * F.cls.size()] / tot));
+            o.height_band[i] = uint8_t(1 | e.overhead);
+            o.age[i] = uint8_t(std::min(round_half_even((now - e.ground.t) * 10), 254.0));
+        }
         if (std::isfinite(F.elev[j])) {
             o.elevation[i] = int16_t(round_half_even(F.elev[j] * 100));
             o.elevation_conf[i] = F.elev_conf[j] > 0 ? uint8_t(std::max(round_half_even(255 * F.elev_conf[j]), 1.0)) : 0;
         }
         if (std::isfinite(F.sigma[j])) o.sigma[i] = uint8_t(std::min(std::max(round_half_even(F.sigma[j] * 100), 0.0), 254.0));
-        if (std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 254.0));
+        if (!beside[i] && std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 254.0));
     }
     // step: the neighbour (of 4) with the largest |difference| of the smoothed height, or the raw step when larger
     const int D[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};

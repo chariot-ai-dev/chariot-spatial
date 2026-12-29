@@ -77,6 +77,86 @@ void a_shift_loses_nothing() {
     CHECK(std::count(o.cls.begin(), o.cls.end(), 5) == 1);
 }
 
+// A thing that does not move, seen once; then the chair moves by less than a cell or turns a little, and sees floor
+// everywhere but in the input cells that hold the thing, which it does not see at all. The thing stays.
+void floor_beside_it_clears_nothing() {
+    std::mt19937 g(3);
+    std::uniform_real_distribution<double> u(0, 1);
+    int floor = 0, runs = 0, stuck = 0;
+    for (int k = 0; k < 60; ++k) {
+        const double X = 1.0 + 0.1 * u(g), Y = 0.2 + 0.1 * u(g);    // one point of it
+        t::Pose p{0, 0, 0};
+        if (k % 3 != 1) { p.x = 0.16 * u(g) - 0.08; p.y = 0.16 * u(g) - 0.08; }
+        if (k % 3 != 0) p.yaw = 0.25 * (u(g) - 0.5);
+        if (k == 0) p = {0.08, 0, 0};
+        const double px = k ? X : 1.09, py = k ? Y : 0.25;
+        t::Memory m(kRig);
+        const auto near = [](double x, double y, Obs&) { return std::fabs(x - 1) < 0.8 && std::fabs(y) < 0.8; };
+        Scene all = Scene().fill(near), seen = all, beside = all;
+        size_t i;
+        CHECK(cell_of({}, px, py, i)); seen.set(i, hazard(k % 2 ? 5 : 3));
+        CHECK(cell_of(p, px, py, i)); beside.obs[i] = 255; beside.pts[i] = 0;
+        double time = 0;
+        for (int j = 0; j < 3; ++j) m.update(all.frame(), {}, 0.5 + 0.1 * j);
+        m.update(seen.frame(), {}, time = 0.8);
+        for (int j = 0; j < 6; ++j) {
+            CHECK(m.update(beside.frame(), p, time += 0.1) == t::Update::ACCEPTED);
+            for (const t::Pose& q : {p, t::Pose{}, t::Pose{p.x / 2, -p.y, 0.3}}) {
+                CHECK(cell_of(q, px, py, i));
+                floor += plain_floor(m.publish(q), i); ++runs;
+            }
+        }
+        // floor in that cell too: gone after as many frames as in any other place
+        for (int j = 0; j < 8; ++j) m.update(all.frame(), p, time += 0.1);
+        CHECK(cell_of(p, px, py, i)); stuck += !plain_floor(m.publish(p), i);
+    }
+    {   // a smaller grid that does not reach it clears nothing either, not even with its rim half over a part of it
+        for (double rim : {1.5, 1.10, 1.0125}) {
+            t::Memory m(kRig);
+            m.update(Scene().put(1.05, 0.25, hazard(5)).frame(), {}, 0);
+            const Scene all = Scene().fill([](double, double, Obs&) { return true; });
+            t::Frame f = all.frame(); f.width = f.height = 20; f.ox = rim + 0.05; f.oy = -0.75;
+            for (int j = 1; j <= 6; ++j) CHECK(m.update(f, {}, 0.1 * j) == t::Update::ACCEPTED);
+            CHECKF(occupied(m.publish({}), idx(1.05, 0.25)), "a grid from %.4f m", rim);
+        }
+    }
+    CHECKF(floor == 0 && stuck == 0, "%d of %d times floor, %d never gone", floor, runs, stuck);
+}
+
+// A hazard that reaches 3 cm into a memory cell, whose middle shows ground: on a grid of 5 cm the half with the hazard
+// shows it and the other half the ground, as old as that ground is.
+void ground_beside_it() {
+    const size_t B = idx(1.05, 0.25);               // memory cell [1.0, 1.1); its halves on the fine grid:
+    auto fine = [](double x) { return size_t(std::lround((0.225 + 8 - 0.025) / 0.05)) * 320 + size_t(std::lround((x + 8 - 0.025) / 0.05)); };
+    const size_t with = fine(1.025), without = fine(1.075);
+    auto shifted = [](const Scene& s) { t::Frame f = s.frame(); f.ox += 0.03; return f; };   // input cells [0.93, 1.03), [1.03, 1.13)
+    Obs under; under.band = 1 | 8;
+    const Scene both = Scene().set(B - 1, hazard(5)).set(B, under), only = Scene().set(B - 1, hazard(5));
+    t::Memory m(kRig);
+    m.update(shifted(both), {}, 0);
+    auto o = m.publish({}, 0.05, 320);
+    CHECK(o.cls[with] == 5 && o.observed[with] == 0);
+    CHECKF(o.cls[without] == 1 && o.observed[without] == 0 && o.age[without] == 0 && o.height_band[without] == 9 && o.class_conf[without] > 0,
+           "class %d observed %d bands %d", o.cls[without], o.observed[without], o.height_band[without]);
+    for (int k = 1; k <= 3; ++k) m.update(Scene().frame(), {}, 0.1 * k);
+    o = m.publish({}, 0.05, 320);
+    CHECKF(o.cls[without] == 1 && o.observed[without] == 3 && o.age[without] == 3, "observed %d age %d", o.observed[without], o.age[without]);
+    t::Memory u = m;
+    u.update(shifted(Scene().set(B, unresolved())), {}, 0.4);       // seen since, and not resolved
+    CHECK(!plain_floor(u.publish({}, 0.05, 320), without));
+    m.update(shifted(only), {}, 0.4);                               // the hazard is newer than the ground
+    CHECK(!plain_floor(m.publish({}, 0.05, 320), without));
+    // where the smoothed heights make a kerb, all of the cell is one
+    t::Memory k(kRig);
+    Scene side[2];
+    for (int i = -4; i < 6; ++i) { Obs q; q.sigma = 1; q.elev = i > 0 ? 15 : 0; side[i > 0].set(size_t(long(B) + i), q); }
+    for (int j = 0; j < 8; ++j) k.update(side[j % 2].frame(), {}, 0.1 * j);
+    CHECK(k.publish({}).cls[B] == 2);
+    Obs low; low.sigma = 1;
+    k.update(shifted(Scene().set(B - 1, hazard(2)).set(B, low)), {}, 0.8);
+    CHECK(k.publish({}, 0.05, 320).cls[without] == 2);
+}
+
 // A wall first seen on a turned chair, over floor seen before: no hole in it, from any later heading.
 void a_wall_seen_while_turned() {
     for (double deg : {17.0, 45.0, 63.0}) {
@@ -133,6 +213,13 @@ void boxes() {
                std::fabs(v[0].half_y - 0.15) < 1e-9 && v[0].cells == 4, "(%.3f, %.3f) +- (%.3f, %.3f)", v[0].cx, v[0].cy, v[0].half_x, v[0].half_y);
     for (auto& p : c) CHECK(box_holds(v[0], p[0], p[1]));
     CHECK(m.objects(5).empty() && m.objects(1).size() == 1);
+    // seen 3 cm further: the box holds the parts reached, [1.025, 1.25) for [1.03, 1.23), not five whole cells
+    t::Memory q(kRig);
+    t::Frame f = s.frame(); f.ox += 0.03;
+    q.update(f, {}, 0);
+    const auto w = q.objects();
+    CHECK(w.size() == 1);
+    if (w.size() == 1) CHECKF(std::fabs(w[0].cx - w[0].half_x - 1.025) < 1e-9 && std::fabs(w[0].cx + w[0].half_x - 1.25) < 1e-9, "%.4f +- %.4f", w[0].cx, w[0].half_x);
 }
 
 }  // namespace
@@ -140,6 +227,8 @@ void boxes() {
 int main() {
     a_turn_loses_nothing();
     a_shift_loses_nothing();
+    floor_beside_it_clears_nothing();
+    ground_beside_it();
     a_wall_seen_while_turned();
     the_border_is_the_end();
     boxes();

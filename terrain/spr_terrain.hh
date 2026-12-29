@@ -11,10 +11,11 @@
 // elevation (§8). Seen objects: 8-connected patches of fused static obstacle cells (§7).
 //
 // THE DIRECT EVIDENCE stands beside that smoothed map, and wins over it (terrain/README.md: every rule that leaves the
-// reference, why, and its test). Per cell: what the frames DIRECTLY saw there (a hazard, ground, or something
-// unresolved), when, and how surely. A hazard is published in the frame that sees it; only later direct ground
-// observations clear it. What a cell got only from its neighbours' kernels is INFERRED and says so. Evidence expires.
-// The map reports evidence. It gives no verdict of free space.
+// reference, why, and its test). Per cell: what the frames DIRECTLY saw there (each kind of hazard, ground, or
+// something unresolved), when, and how surely. A hazard is published in the frame that sees it, and it is kept WHERE in
+// the cell it was seen, on 4 x 4 parts: only ground seen later on that very part counts it down. What a cell got only
+// from its neighbours' kernels is INFERRED and says so. Evidence expires. The map reports evidence. It gives no
+// verdict of free space.
 //
 // Arrays are row-major [y][x] (SPR order: i = iy * size + ix). Nothing is compared across the window's border.
 #pragma once
@@ -104,6 +105,9 @@ struct Fused {
     std::vector<double> elev, sigma, conf, age, weight, dist_since;   // NaN / inf as the reference
     std::vector<uint8_t> observed;          // frames since the direct observation; kInferred, kNever
     std::vector<double> elev_conf, step;    // 0..1 (0: no direct height); m, the raw step at the cell (NaN: none)
+    std::vector<uint16_t> support;          // of a cell with a veto: the parts of it that hold the hazard (bit
+                                            //   4 * iy + ix), all of them when only the smoothed map says so
+    std::vector<uint8_t> beside;            // ground was seen in this cell too, no longer ago than its hazard
     std::vector<uint8_t> veto;              // 0 none, 1 seen but unresolved, 2 kerb, 3 drop, 4 obstacle or mover:
                                             //   what publish() must not lose between two samples
 };
@@ -161,15 +165,29 @@ private:
     };
     // The direct evidence of one cell.
     struct Cell {
-        Seen hazard, ground, unresolved;    // the last frame that directly saw each
+        Seen ground, unresolved;            // the last frame that directly saw each
         Seen height, height_any;            // a direct height; any height, a neighbour's too
         Seen step;
-        uint64_t f_hazard = 0, f_ground = 0, f_unresolved = 0;   // the same, as frame numbers
-        float hazard_conf = 0, step_m = 0;
-        uint8_t hazard_cls = 0, hazard_bands = 0;
+        uint64_t f_ground = 0, f_unresolved = 0;   // the same, as frame numbers
+        float step_m = 0;
         uint8_t overhead = 0;               // the overhang band over the ground last seen here
-        uint8_t score = 0;                  // > 0: the hazard stands; direct ground frames count it down
     };
+    // The hazards of one cell, each kind apart: what was seen of it, when, and on which parts of the cell.
+    enum Kind : uint8_t { K_KERB = 0, K_DROP = 1, K_STATIC = 2, K_MOVER = 3, K_NONE = 4 };
+    struct Evidence {
+        Seen seen;                          // kept when the parts are cleared: how old the kind's last sight is
+        uint32_t frame = 0;
+        float conf = 0;
+        uint16_t parts = 0;                 // where it stands; 0: it does not
+        uint8_t cls = 0, bands = 0;
+    };
+    struct Hazard {
+        uint64_t score = 0;                 // 4 bits a part, whatever the kind: any hazard raises, ground there lowers
+        Evidence kind[4];
+    };
+    // What stands in a cell at a time: the worst kind, and the parts of all.
+    struct Standing { Kind worst = K_NONE; uint16_t parts = 0; uint8_t bands = 0; uint32_t frame = 0; bool expired = false; };
+    static Kind kind_of(int cls);
     enum Expiry : uint8_t { KEEP = 0, HEIGHT = 1, ALL = 2 };
 
     Update admit(const Frame& f, const Pose& pose, double t, bool mono) const;
@@ -179,6 +197,7 @@ private:
     bool fresh(const Seen& s, double now, double max_s) const {
         return s.ever() && now - s.t <= max_s && odo_ - s.d <= p_.expire_m;
     }
+    Standing standing(size_t i, double now) const;
     Expiry expiry(size_t i, double now) const;
     void expire();
     void clear_height(size_t i);
@@ -199,6 +218,7 @@ private:
     bool have_xy_ = false;
     double last_x_ = 0, last_y_ = 0, last_yaw_ = 0;
     std::vector<Cell> cells_;
+    std::vector<Hazard> hazards_;
     uint64_t frame_ = 0;                    // accepted frames since reset()
     uint64_t stream_ = 0;
     bool mono_ = true;
