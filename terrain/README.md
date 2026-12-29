@@ -77,18 +77,20 @@ Each rule is marked in `spr_terrain.cc`. The tests are in `test/`: *rule*, *evid
 
 ## The integration
 
-`terrain::Map` (`spr_map.hh`) is the way from a producer's packets to this memory. A node brings headers, chunks, the time and a pose for each frame, and reads `memory()`:
+`terrain::Map` (`spr_map.hh`) is the way from a producer's packets to this memory. A node brings headers, chunks, the time and a pose for each frame, and reads `publish()`:
 
 ```cpp
 Map map(rig, params, n_streams, release);           // params.cadence.period_s: the producer's period
 map.on_header(h); map.on_chunk(stream, chunk);
 map.pump(now_ns, [&](const Header& h, Pose& pose) { return odometry_at(h.stamp_ns, pose); });   // false: no pose, refused
-Out out = map.memory().publish(pose_now, 0, 0, now);        // now: s, on the clock of the stamps
+Grid g = map.publish(pose_now, now);                // now: the present time, s, on the clock of the stamps
 ```
 
 - **The producer must send POINTS.** Without that layer nothing can become clear: the map only warns, and `unproven()` counts such frames. The prototype producer SprTruth leaves it out unless `memory_layers = true`, and fills it only with `lift = scatter`. With the other lift every POINTS is 0. What counts as a direct point of a camera: `docs/SPR.md`, "What counts as direct ground from a camera".
 - **A warning is not refused for its form.** An obstacle or an unresolved view with POINTS 0 breaks the convention. It warns like any other and clears nothing, the rest of its frame counts, and `unsupported()` counts the frame.
-- **While frames are refused, or do not come, the map does not show what they saw.** It stays the last accepted one, and its cells look as before: after one refused frame only `AGE` is 0.1 s more. `OBSERVED` counts accepted frames and stands still. A person is unknown 2 s after the last sight, everything else after 20 s, floor too, provided the caller passes the present time to `publish`; without `now` the map stands at its last frame and never ages. So the node must publish these two with the grid, or withhold it: `refused()`, the packets and frames refused since the last one taken, and `last_taken()`, its stamp, which also shows frames that never came. From what gap on a map is too old to drive on is the consumer's decision. 20 s is only how long evidence is kept.
+- **Without a frame there is no clear floor.** A map that no frame reaches does not know who walked in. `publish` needs the present time, and when the last frame taken is more than `Params::blind_s` old, 0.5 s, the grid is not `valid()`: no cell is clear, what was clear is unknown, and the warnings stay until they expire (a person 2 s, the rest 20 s). It holds for frames refused, missing or late alike. `sight` gives the reason, `last_taken` and `refused` go with it. The first frame taken makes the grid valid again; after a gap of more than 5 periods that is the third that comes. There is no other way to a grid from `Map`. With no sound `now`, nothing is shown.
+  - 0.5 s is 5 periods at 10 Hz, as far as the pairer follows a stream without a new confirmation. In that time a chair at 1 m/s and a person walking towards it at 1.5 m/s come 1.25 m closer. The delay from capture to publication is part of it. A producer slower than 2 Hz is therefore blind between its frames. The limit is a choice, not a measurement; `blind_s` takes 0 to 2 s.
+  - It covers a whole stream that stops. Floor that the cameras no longer look at, behind the chair for instance, stays clear for up to 20 s, and a camera that fails while others go on is not noticed here: read `AGE`, and watch the cameras at the producer.
 - **Every frame is a transaction.** A new epoch and a relocation start a new map. It is built beside the accepted one and takes its place only with a frame it accepted. Until then the accepted map, its clock and its source stay.
 - **A reset that the caller declares** is `clear()`: the map goes, and nothing is published until a frame is taken. `epoch()` changes with it, with every new epoch and with every relocation. What was read under one value does not belong to the coordinates of another, so a node that keeps a grid or publishes on a timer compares it.
 - **One setting for time.** `Cadence::period_s` (0.01 to 1 s, else `std::invalid_argument`) gives both limits: the pairer believes a stamp at most 5 periods ahead, the memory takes a step of at most 20.
@@ -99,6 +101,7 @@ Out out = map.memory().publish(pose_now, 0, 0, now);        // now: s, on the cl
 
 ## Limits
 
+- **This release is for exact scenes only**: a simulated or drawn scene whose ground points and poses are right to 2.5 cm (below). No real camera on this chair holds that. An error of 0.5 degrees in pitch puts a floor point 6 cm wrong at 2 m and 34 cm at 5 m, so this map must not decide on clear floor for one. The error must first enter the geometry; it does not yet.
 - **A coherent wrong pose cannot be detected here.** Nothing in this memory contradicts a pose that is within the speed limits. After a jump of 0.4 m, or a drift, old hazards stand beside the truth and ground clears the wrong place. A chair that stands still while its reported pose creeps by 2 cm a frame has a true wall shown as FLOOR after ten frames, 1 s, and the wall 20 cm beside it (`registration` in the rule test).
 - **What localisation must deliver** is a bound for **each observation the map still holds** (up to 20 s and 10 m old), relative to the pose it is published at: its place is right to **2.5 cm**, one part. That counts all of the drift since the capture, heading error times distance, stamp error times speed, and the cameras' extrinsics, and it holds for a publication on a timer too. Heading alone uses it up with 0.29 degrees at 5 m or 0.18 degrees at 8 m.
   - With each observation right to e, a hazard and the ground beside it can disagree by 2 e. The hazard loses that much of its width: 5 cm at the bound. The consumer adds it to its margin, the map does not. A hazard one input cell wide is gone when the disagreement reaches its 10 cm, so at e = 5 cm. The bound is half of that.

@@ -3,11 +3,14 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace ara::spr::terrain {
 
 namespace {
+constexpr uint8_t FLOOR = 1, RAMP = 4;
+
 // The number that a float of the wire stands for: the shortest decimal that rounds to it. 0.1f and -7.95f are up to
 // 0.2 um off, and the memory counts any overlap.
 double decimal(float f) {
@@ -27,7 +30,29 @@ bool obstacle_without_point(const Frame& f) {
 
 Map::Map(std::vector<Cam> rig, Params params, size_t n_streams, frame::Pairer::Release release, uint64_t stale_ns, uint32_t pool_bytes)
     : rig_(std::move(rig)), params_(params), map_(std::make_unique<Memory>(rig_, params_)),
-      pairer_(n_streams, std::move(release), stale_ns, pool_bytes, params_.cadence) {}
+      pairer_(n_streams, std::move(release), stale_ns, pool_bytes, params_.cadence) {
+    if (!(params_.blind_s > 0 && params_.blind_s <= 2)) throw std::invalid_argument("terrain::Map: blind_s outside 0 to 2 s");
+}
+
+Grid Map::publish(const Pose& pose, double now, double res, int size) const {
+    Grid g;
+    g.last_taken = last_taken_; g.refused = refused(); g.epoch = epoch_;
+    const bool timed = std::isfinite(now) && !(now < last_taken_);
+    g.out = map_->publish(pose, res, size, timed ? now : std::numeric_limits<double>::quiet_NaN());
+    if (std::isnan(last_taken_)) g.sight = Sight::NEVER;
+    else if (!timed) g.sight = Sight::NO_TIME;
+    else if (now - last_taken_ <= params_.blind_s + 1e-6) g.sight = Sight::LIVE;
+    else g.sight = g.refused ? Sight::REFUSED : Sight::STALE;
+    if (g.valid()) return g;
+    Out& o = g.out;                                 // somebody may stand there now: what was clear is unknown
+    for (size_t i = 0; i < o.cls.size(); ++i) {
+        if (o.cls[i] != FLOOR && o.cls[i] != RAMP) continue;
+        o.cls[i] = o.class_conf[i] = o.elevation_conf[i] = 0;
+        o.height_band[i] &= uint8_t(~1u);
+        o.elevation[i] = -32768; o.step[i] = -128; o.sigma[i] = 255;
+    }
+    return g;
+}
 
 void Map::pump(uint64_t now_ns, const PoseAt& pose_at) {
     pairer_.pump(now_ns, [&](const frame::Header& h, const std::vector<frame::Part>&, const frame::Delivery& d) { return take(h, d, pose_at); });

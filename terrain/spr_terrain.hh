@@ -60,6 +60,7 @@ struct Params {
     double drop_min_m = 0.35;               // a height step above this is STAIRS_OR_DROP, not KERB (SPR.md: 6-35 cm)
     double max_speed_mps = 4.0, max_yaw_rate = 6.0;   // more than this (and the slack) between two frames is a jump
     double jump_slack_m = 0.3, jump_slack_rad = 0.3;
+    double blind_s = 0.5;                   // Map: without a frame for longer than this, no published cell is clear
     Cadence cadence;                        // the producer's; a stamp more than gap_s() ahead needs resume()
 };
 

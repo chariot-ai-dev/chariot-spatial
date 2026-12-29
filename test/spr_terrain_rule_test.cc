@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <stdexcept>
 
 using namespace map_fixture;
 
@@ -47,8 +48,8 @@ struct Whole : Sys {
         last = time;
         CHECKF(c.send(s, p, time, 0, points), "at %.2f", time);
     }
-    t::Out at(const t::Pose& p, double now) const override { return c.map.memory().publish(p, 0, 0, Chain::on_map_clock(now)); }
-    size_t objects(double now) const override { return c.map.memory().objects(1, Chain::on_map_clock(now)).size(); }
+    t::Out at(const t::Pose& p, double now) const override { return c.memory().publish(p, 0, 0, Chain::on_map_clock(now)); }
+    size_t objects(double now) const override { return c.memory().objects(1, Chain::on_map_clock(now)).size(); }
     const char* name() const override { return "integration"; }
 };
 
@@ -460,15 +461,15 @@ void transactions() {
     {
         Chain c;
         for (int k = 0; k < 3; ++k) c.send(wall, {}, 0.1 * k);
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
         c.send(floor, {}, 0.3, 1); c.send(floor, {}, 0.4, 1);
         CHECK(!c.send(floor, bad, 0.5, 1));                 // the epoch's first frame has no pose
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
         CHECK(c.send(floor, {}, 0.6));                      // the old stream goes on
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
         for (int k = 0; k < 3; ++k) c.send(floor, {}, 0.7 + 0.1 * k, 1);
-        SHOWS(c.map.memory().publish({}), A, 1);            // and a sound one is taken
-        CHECK(c.map.memory().publish({}).sigma[A] == 3);    // whose heights are the truth's, without the cameras' bias
+        SHOWS(c.memory().publish({}), A, 1);            // and a sound one is taken
+        CHECK(c.memory().publish({}).sigma[A] == 3);    // whose heights are the truth's, without the cameras' bias
         CHECK(c.map.count(t::Update::BAD_POSE) == 1);
     }
     {   // a relocation: the last frame of it starts the new map; a refusal between two of them breaks the run
@@ -477,11 +478,11 @@ void transactions() {
         for (int k = 0; k < 3; ++k) c.send(wall, {}, 0.1 * k);
         double time = 0.3;
         for (const t::Pose& p : {there, bad, there, bad, there}) CHECK(!c.send(floor, p, time += 0.05));
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
         CHECK(c.map.relocations() == 0);
         CHECK(!c.send(floor, there, time += 0.05) && c.send(floor, there, time += 0.05));
         CHECK(c.map.relocations() == 1);
-        SHOWS(c.map.memory().publish(there), A, 1);
+        SHOWS(c.memory().publish(there), A, 1);
     }
     {   // the same when the refused frame would have started another map: another source, and no pose for its third frame
         Chain c;
@@ -490,28 +491,28 @@ void transactions() {
         CHECK(!c.send(floor, there, 0.05) && !c.send(floor, there, 0.10));
         CHECK(!c.send(floor, {}, 0.15, 1) && !c.send(floor, {}, 0.20, 1) && !c.send(floor, bad, 0.25, 1));
         CHECK(c.map.count(t::Update::BAD_POSE) == 1);
-        const auto before = c.map.memory().publish({});
+        const auto before = c.memory().publish({});
         SHOWS(before, A, 5);
         for (double at : {0.30, 0.35}) {            // not the third in a row, nor the fourth: a run starts over
             CHECK(!c.send(floor, there, at));
             CHECK(c.map.relocations() == 0);
-            const auto o = c.map.memory().publish({});
+            const auto o = c.memory().publish({});
             CHECK(o.cls == before.cls && o.age == before.age && o.elevation == before.elevation);
         }
         CHECK(c.send(floor, there, 0.40));
         CHECK(c.map.relocations() == 1);
-        SHOWS(c.map.memory().publish(there), A, 1);
+        SHOWS(c.memory().publish(there), A, 1);
     }
     {   // a gap that is confirmed, by a frame that is then refused: the next may not pass as the confirmed one
         Chain c;
         for (int k = 0; k < 3; ++k) c.send(wall, {}, 0.1 * k);
         c.send(floor, {}, 5.0); c.send(floor, {}, 5.1);
         CHECK(!c.send(floor, bad, 5.2));
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
         int k = 0;
         while (k < 5 && !c.send(none, {}, 5.3 + 0.1 * k)) ++k;
         CHECKF(k <= 3, "%d", k);
-        SHOWS(c.map.memory().publish({}), A, 5);
+        SHOWS(c.memory().publish({}), A, 5);
     }
 }
 
@@ -527,7 +528,7 @@ void recovery() {
             if (ok) took = true; else ++(took ? again : refused);
         }
         CHECKF(refused <= 6 && again == 0, "%g s: %d refused, %d later", wrong, refused, again);
-        CHECK(c.map.memory().last_stamp() < 4);
+        CHECK(c.memory().last_stamp() < 4);
         most = std::max(most, refused);
     }
     CHECK(most == 6);
@@ -544,11 +545,64 @@ void recovery() {
     }
 }
 
-// What a consumer sees while every frame is refused (terrain/README.md, The integration): the last map, older by the time
-// that passed, and how many were refused since. The evidence goes when its time is over.
+// Without a frame for more than 0.5 s, for whatever reason, the published grid shows no clear cell and keeps its warnings.
+void blind() {
+    const size_t P = idx(3.05, AY), W = idx(4.05, AY);
+    const Scene view = strip().put(3.05, AY, hazard(9)).put(4.05, AY, hazard(5));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto clear_cells = [](const t::Grid& g) { return std::count_if(g.out.cls.begin(), g.out.cls.end(), [](uint8_t v) { return v == 1 || v == 4; }); };
+    enum { NOTHING, REFUSED, LATE };
+    for (int how : {NOTHING, REFUSED, LATE}) {
+        Chain c;
+        CHECK(c.map.publish({}, 1).sight == t::Sight::NEVER && !c.map.publish({}, 1).valid());
+        for (int k = 0; k < 8; ++k) CHECK(c.send(view, {}, 0.1 * k));
+        const double last = Chain::on_map_clock(0.7);
+        const auto at = [&](double time) { return c.map.publish({}, Chain::on_map_clock(time)); };
+        CHECK(at(0.7).valid() && at(0.7).out.cls[A] == 1 && at(0.7).epoch == c.map.epoch());
+        for (int n = 1; n <= 30; ++n) {
+            const double time = 0.7 + 0.1 * n;
+            if (how == REFUSED) CHECK(!c.send(view, {nan, 0, 0}, time));
+            const double taken = how == LATE ? time - 0.6 : 0.7;    // the first late frame is a repetition
+            if (how == LATE && n > 6) CHECKF(c.send(view, {}, taken), "late, %d", n);
+            const auto g = at(time);
+            const bool live = n <= 5;
+            CHECKF(g.valid() == live, "%d: frame %d", how, n);
+            CHECK(g.sight == (live ? t::Sight::LIVE : how == REFUSED ? t::Sight::REFUSED : t::Sight::STALE));
+            CHECK(how == LATE || std::fabs(g.last_taken - last) < 1e-6);
+            CHECK(g.refused == (how == REFUSED ? uint64_t(n) : 0));
+            CHECKF((clear_cells(g) > 0) == live, "%d clear cells after %d", int(clear_cells(g)), n);
+            SHOWS(g.out, W, 5);
+            SHOWS(g.out, P, how == LATE || n <= 20 ? 9 : 0);        // a person not seen for 2 s is unknown, not floor
+            if (!live) CHECK(unknown(g.out, A) && g.out.elevation[A] == NOEL && g.out.step[A] == -128 && g.out.elevation_conf[A] == 0 && g.out.sigma[A] == 255 && !(g.out.height_band[A] & 1));
+        }
+        CHECK(c.map.objects(1, Chain::on_map_clock(3.7)).size() >= 1);
+        // the floor comes back with the next frame taken: the first after refused ones, the third after a gap
+        const int need = how == REFUSED ? 1 : 3;
+        for (int k = 1; k <= need; ++k) { const bool ok = c.send(view, {}, 3.7 + 0.1 * k); CHECKF(ok == (k == need), "%d: recovery %d", how, k); CHECK(at(3.7 + 0.1 * k).valid() == ok); }
+        const auto g = at(3.7 + 0.1 * need);
+        SHOWS(g.out, A, 1); SHOWS(g.out, P, 9); CHECK(g.refused == 0);
+    }
+    Chain c;                                            // without a sound time there is no grid
+    for (int k = 0; k < 8; ++k) CHECK(c.send(view, {}, 0.1 * k));
+    for (double now : {nan, 0.0, Chain::on_map_clock(0.6), std::numeric_limits<double>::infinity()}) {
+        const auto g = c.map.publish({}, now);
+        CHECK(g.sight == t::Sight::NO_TIME && !g.valid() && std::all_of(g.out.observed.begin(), g.out.observed.end(), [](uint8_t v) { return v == 255; }));
+    }
+    c.map.clear(); CHECK(c.map.publish({}, Chain::on_map_clock(0.7)).sight == t::Sight::NEVER);
+    t::Params p; p.blind_s = 0.2;                       // another limit
+    Chain d(kRig, p);
+    CHECK(d.send(view, {}, 0) && d.map.publish({}, Chain::on_map_clock(0.2)).valid() && !d.map.publish({}, Chain::on_map_clock(0.21)).valid());
+    for (double bad : {0.0, -1.0, 2.1, nan}) {
+        p.blind_s = bad; bool thrown = false;
+        try { Chain e(kRig, p); } catch (const std::invalid_argument&) { thrown = true; }
+        CHECKF(thrown, "blind_s %g", bad);
+    }
+}
+
+// The evidence while every frame is refused: it stays, older by the time that passed, and goes when its time is over.
 void refusals() {
     Chain c;
-    const auto at = [&](double time) { return c.map.memory().publish({}, 0, 0, Chain::on_map_clock(time)); };
+    const auto at = [&](double time) { return c.memory().publish({}, 0, 0, Chain::on_map_clock(time)); };     // the evidence below the grid
     for (int k = 0; k < 8; ++k) CHECK(c.send(strip().put(3.05, AY, hazard(9)).put(4.05, AY, hazard(5)), {}, 0.1 * k));
     const size_t P = idx(3.05, AY), W = idx(4.05, AY);
     const double last = Chain::on_map_clock(0.7);
@@ -618,17 +672,17 @@ void declared_reset() {
     CHECK(c.send(one(AX, AY, ground()), {}, 0));
     const uint64_t first = c.map.epoch();
     CHECK(first != none_yet);
-    SHOWS(c.map.memory().publish({}), A, 1);
+    SHOWS(c.memory().publish({}), A, 1);
     c.map.clear();
     const uint64_t cleared = c.map.epoch();
-    CHECK(cleared != first && !c.map.memory().started());
-    auto dark = [&] { const auto o = c.map.memory().publish({}); return std::all_of(o.observed.begin(), o.observed.end(), [](uint8_t v) { return v == 255; }) && c.map.memory().objects(1).empty(); };
+    CHECK(cleared != first && !c.memory().started());
+    auto dark = [&] { const auto o = c.memory().publish({}); return std::all_of(o.observed.begin(), o.observed.end(), [](uint8_t v) { return v == 255; }) && c.memory().objects(1).empty(); };
     CHECK(dark());
     CHECK(!c.send(one(AX, AY, ground()), bad, 0.1));        // the first frame of the new run has no pose
     CHECK(dark() && c.map.epoch() == cleared);              // the old floor is not shown at the same numbers
     CHECK(c.send(one(AX, AY, hazard(5)), {}, 0.2));
     CHECK(c.map.epoch() != cleared && c.map.epoch() != first);
-    SHOWS(c.map.memory().publish({}), A, 5);
+    SHOWS(c.memory().publish({}), A, 5);
     const uint64_t second = c.map.epoch();
     CHECK(c.send(none, {}, 0.3) && c.map.epoch() == second);
     c.send(none, there, 0.35); c.send(none, there, 0.4); CHECK(c.map.epoch() == second);
@@ -663,6 +717,7 @@ int main() {
     the_edge();
     scores_and_steps();
     transactions();
+    blind();
     refusals();
     registration();
     recovery();

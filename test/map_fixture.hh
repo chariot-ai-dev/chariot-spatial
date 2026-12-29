@@ -8,6 +8,10 @@
 
 #include <cstring>
 
+namespace ara::spr::terrain {
+struct MapInspect { static const Memory& memory(const Map& m) { return *m.map_; } };     // the evidence itself, for tests only
+}
+
 namespace map_fixture {
 
 using namespace terrain_fixture;
@@ -53,6 +57,7 @@ struct Chain {
     uint64_t seq = 0, now = 5000000 * MS;
     static uint64_t ns(double time) { return uint64_t(std::llround((time + 1.0) * 1e9)); }
     static double on_map_clock(double time) { return 1e-9 * double(ns(time)); }
+    const t::Memory& memory() const { return t::MapInspect::memory(map); }
     // true: the map took it
     bool send(const Scene& s, const t::Pose& pose, double time, int source = 0, bool direct = true) {
         now += 10 * MS;
