@@ -149,6 +149,8 @@ public:
     // The last frames were refused as POSE_JUMP, without another refusal between them, and agree with each other: the
     // chair was relocalised. The caller decides to start over (spr_map.hh). One wrong pose never says so.
     bool relocated() const { return far_n_ >= kConfirm; }
+    // A frame that was offered to another map in this one's place was refused: it breaks that run, and nothing else changes.
+    void interrupt() { far_n_ = 0; resumed_ = false; }
     static constexpr int kConfirm = 3;
     // now: the time to judge ages at, on the clock of the stamps. A stream that stopped does not move the memory's own
     // clock, so a caller that publishes on a timer passes it. Default: the last stamp. Before the last stamp or not

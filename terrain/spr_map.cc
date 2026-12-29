@@ -40,6 +40,7 @@ bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& p
     Update u;
     if (d.step == frame::Step::NEW_EPOCH) {
         u = start_over(f, pose, t, mono);
+        if (u != Update::ACCEPTED) map_->interrupt();           // [D7] a refusal between two jumps, though this map never saw it
     } else {
         if (d.step == frame::Step::RESUMED) map_->resume();     // holds for this one update, taken or not
         u = map_->update(f, pose, t, mono);

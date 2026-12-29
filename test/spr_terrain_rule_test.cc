@@ -308,6 +308,25 @@ void transactions() {
         CHECK(c.map.relocations() == 1);
         SHOWS(c.map.memory().publish(there), A, 1);
     }
+    {   // the same when the refused frame would have started another map: another source, and no pose for its third frame
+        Chain c;
+        const t::Pose there{30, 0, 0};
+        CHECK(c.send(wall, {}, 0));
+        CHECK(!c.send(floor, there, 0.05) && !c.send(floor, there, 0.10));
+        CHECK(!c.send(floor, {}, 0.15, 1) && !c.send(floor, {}, 0.20, 1) && !c.send(floor, bad, 0.25, 1));
+        CHECK(c.map.count(t::Update::BAD_POSE) == 1);
+        const auto before = c.map.memory().publish({});
+        SHOWS(before, A, 5);
+        for (double at : {0.30, 0.35}) {            // not the third in a row, nor the fourth: a run starts over
+            CHECK(!c.send(floor, there, at));
+            CHECK(c.map.relocations() == 0);
+            const auto o = c.map.memory().publish({});
+            CHECK(o.cls == before.cls && o.age == before.age && o.elevation == before.elevation);
+        }
+        CHECK(c.send(floor, there, 0.40));
+        CHECK(c.map.relocations() == 1);
+        SHOWS(c.map.memory().publish(there), A, 1);
+    }
     {   // a gap that is confirmed, by a frame that is then refused: the next may not pass as the confirmed one
         Chain c;
         for (int k = 0; k < 3; ++k) c.send(wall, {}, 0.1 * k);
