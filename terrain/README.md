@@ -101,7 +101,7 @@ Grid g = map.publish(pose_now, now);                // now: the present time, s,
 
 ## Limits
 
-- **This release is for exact scenes only**: a simulated or drawn scene whose ground points and poses are right to 2.5 cm (below). No real camera on this chair holds that. An error of 0.5 degrees in pitch puts a floor point 6 cm wrong at 2 m and 34 cm at 5 m, so this map must not decide on clear floor for one. The error must first enter the geometry; it does not yet.
+- **This release is for exact scenes only**: a simulated or drawn scene whose ground points and poses are right to 2.5 cm (below). No real camera on this chair holds that. An error of 0.5 degrees in pitch puts a floor point 6 cm wrong at 2 m and 34 cm at 5 m, so this map must not decide on clear floor for one. The error must first enter the geometry; it does not yet. Proposal: [docs/GROUND-ERROR.md](../docs/GROUND-ERROR.md).
 - **A coherent wrong pose cannot be detected here.** Nothing in this memory contradicts a pose that is within the speed limits. After a jump of 0.4 m, or a drift, old hazards stand beside the truth and ground clears the wrong place. A chair that stands still while its reported pose creeps by 2 cm a frame has a true wall shown as FLOOR after ten frames, 1 s, and the wall 20 cm beside it (`registration` in the rule test).
 - **What localisation must deliver** is a bound for **each observation the map still holds** (up to 20 s and 10 m old), relative to the pose it is published at: its place is right to **2.5 cm**, one part. That counts all of the drift since the capture, heading error times distance, stamp error times speed, and the cameras' extrinsics, and it holds for a publication on a timer too. Heading alone uses it up with 0.29 degrees at 5 m or 0.18 degrees at 8 m.
   - With each observation right to e, a hazard and the ground beside it can disagree by 2 e. The hazard loses that much of its width: 5 cm at the bound. The consumer adds it to its margin, the map does not. A hazard one input cell wide is gone when the disagreement reaches its 10 cm, so at e = 5 cm. The bound is half of that.
@@ -120,6 +120,7 @@ Grid g = map.publish(pose_now, now);                // now: the present time, s,
   | 96 | 45 | 0 | 60 % | 100 % | 100 % | 92 % | 0 |
   | 192 | 0 | 75 % | 100 % | 100 % | 100 % | 100 % | 100 % |
   | 192 | 17, 45 | 5 % | 100 % | 100 % | 100 % | 100 % | 90 % |
+  | 384 | 0, 17, 45 | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % |
 
   The heading of the odometry frame is arbitrary, so plan with the turned rows. A producer that is to clear floor at 5 m at walking speed needs about 192 samples across 100 degrees. Clear cells there can be up to 6 s old at 0.1 m/s: read `AGE`.
 - `update` cannot check how long the planes are: pass those of a checked `frame::View`.

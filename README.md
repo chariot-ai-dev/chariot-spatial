@@ -19,7 +19,7 @@ Spatial representation: SPR libraries, terrain, stereo.
 | `stereo/` | SprStereo and range tracking: not migrated yet (it builds against the host's OpenCV) |
 | `objects3d/` | reference implementation (Python, not built): static side objects from masks and odometry |
 | `test/` | unit and contract tests; `spr_vt02_test` is VT-02 for the SPR consumer |
-| `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly) |
+| `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly), `GROUND-ERROR.md` (proposal: the error of a floor point) |
 
 ## Rules
 
