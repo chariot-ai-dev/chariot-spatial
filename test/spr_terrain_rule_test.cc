@@ -304,6 +304,14 @@ void unknown_cells() {
         const auto q = s.at({0.08, 0.05, 0}, 1.1);          // over [1.08, 1.18): it misses the newest
         CHECKF(unknown(q, A) && q.age[A] == 1, "age %d", q.age[A]);
     });
+    {   // the floor beside an expired hazard, in one memory cell: its class has a confidence
+        t::Memory m(kRig);
+        for (int k = 0; k < 3; ++k) CHECK(m.update(strip().frame(), {}, 0.1 * k) == t::Update::ACCEPTED);
+        CHECK(m.update(one(AX, AY, hazard(9)).frame(), {0.05, 0, 0}, 0.3) == t::Update::ACCEPTED);  // [1.05, 1.15)
+        const auto o = m.publish({}, 0.05, 160, 2.4);
+        const size_t i = size_t(std::lround((0.275 - o.origin) / o.res)) * 160 + size_t(std::lround((1.025 - o.origin) / o.res));
+        CHECKF(o.cls[i] == 1 && o.class_conf[i] > 0 && o.cls[i + 1] == 0, "classes %d and %d, confidence %d", o.cls[i], o.cls[i + 1], o.class_conf[i]);
+    }
     // what a neighbour guessed from a direct sight expires with it
     both("an inferred person goes with the direct one", [](Sys& s) {
         const size_t Q = idx(4.95, AY);

@@ -699,7 +699,7 @@ std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::v
 Memory::Smooth Memory::smooth(double now, const Limits& lim) const {
     const size_t NN = N();
     Smooth m;
-    m.elev.assign(NN, kNaN); m.sigma.assign(NN, kNaN); m.ground_conf.assign(NN, 0.0); m.kerb_conf.assign(NN, 0.0); m.conf.assign(NN, 0.0);
+    m.elev.assign(NN, kNaN); m.sigma.assign(NN, kNaN); m.ground_conf.assign(NN, 1.0 / kClasses); m.kerb_conf.assign(NN, 0.0); m.conf.assign(NN, 0.0);
     m.seen.assign(NN, 0); m.ground_cls.assign(NN, FLOOR); m.kerb.assign(NN, 0); m.cls.assign(NN, 0); m.bands.assign(NN, 0);
     // what update() would forget until `now`
     const double lam = std::pow(0.5, (now - t_) / p_.half_time_s), lam_m = std::pow(0.5, (now - t_) / p_.mover_half_s);
