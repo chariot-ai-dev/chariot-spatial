@@ -183,7 +183,8 @@ elevation, every other cell stays the perception's (`truth::merge_hybrid`). The 
 
 THE TERRAIN MEMORY (SprTerrain; metis-worlds design/TERRAIN-MEMORY.md v2; `terrain/spr_terrain.hh`, a C++ port of the
 numpy reference semantic_world/terrain.py). Since 2026-12-29 the direct evidence of each cell stands beside the smoothed
-map and wins over it: `terrain/README.md` lists every rule that leaves the reference and how to read a fused cell.
+map and wins over it, on 2.5 cm parts of the cell: `terrain/README.md` lists every rule that leaves the reference, how to
+read a fused cell, and what the 10 cm grid does to a doorway.
 It fuses the perception's frames (SprFrameFeed + the chunk from spr_truth.frame / spr_replayer.replay /
 spr_meteor.grid) over time on the odometry frame. Odometry = contracts EgoState matched on `sim_ns` to the frame's
 stamp (one clock in the SIL), interpolated; `base_dx` = base_link ahead of EgoState's point (the chair: 1.386 m, the
