@@ -27,6 +27,14 @@ cc_test(
     deps = ["//terrain:spr_terrain"],
 )
 
+# Broken headers and chunks, named and random.
+cc_test(
+    name = "spr_malformed_test",
+    srcs = ["spr_malformed_test.cc"],
+    copts = COPTS + ["-Wall", "-Wextra"],
+    deps = ["//spr:spr_frame", "//terrain:spr_terrain"],
+)
+
 # VT-02 (CH-VV-001): producer fixture against the consuming library, one incompatible condition per case.
 cc_test(
     name = "spr_vt02_test",

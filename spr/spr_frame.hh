@@ -34,7 +34,7 @@ using Header = system_spr_SprFrameHeader;
 // transport out keeps this library pure (no RDS, no iceoryx in its build or its tests).
 struct ChunkRef {
     void*    data = nullptr;
-    uint32_t size = 0;
+    uint32_t size = 0;           // bytes that may be read at data
     void*    handle = nullptr;   // the transport's, opaque here
     bool     valid() const { return data != nullptr; }
 };
@@ -57,8 +57,11 @@ struct View {
 
     uint32_t cells() const { return width * height; }
     bool has(uint32_t layer) const { return layer < 256 && plane[layer]; }
-    // channel 0 of a layer (every core layer is single-channel)
+    // Channel 0 of a layer (every core layer is single-channel). An absent layer reads 0, a cell outside the grid the
+    // layer's unknown value. A class is the raw value: read it through conservative_class().
     int32_t at(uint32_t layer, size_t i) const {
+        if (!has(layer)) return 0;
+        if (i >= cells()) return unknown[layer];
         const uint8_t* p = plane[layer];
         switch (dtype[layer]) {
             case 1: return p[i];
@@ -76,7 +79,14 @@ struct View {
 constexpr uint32_t kMaxKnownClass = 13;   // SprClass OTHER_OBSTACLE: the last value of this build
 uint32_t conservative_class(uint32_t raw);
 
-// Structural checks + the View. Returns "" or the first violation.
+// A grid side larger than this is refused (the largest profile has 200).
+constexpr uint32_t kMaxSide = 4096;
+
+// Every count of the header against the array it counts: a decoder bounds them, a header built in memory may not.
+// Returns "" or the first violation. make_view and check ask it before they read a list.
+std::string check_counts(const Header& h);
+
+// Structural checks + the View. Returns "" or the first violation. Reads no byte beyond a part's ChunkRef::size.
 std::string make_view(const Header& h, const std::vector<Part>& parts, View& out);
 
 // The layers a frame must carry to be accepted (this slice: observed, class, step).

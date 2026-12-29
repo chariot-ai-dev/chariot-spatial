@@ -4,22 +4,73 @@
 
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 namespace ara::spr::frame {
 
 using namespace ::ara::spr::wire;
 
+namespace {
+
+template <class T, size_t N> constexpr size_t cap(const T (&)[N]) { return N; }
+
+bool finite(std::initializer_list<float> v) {
+    for (float x : v) if (!std::isfinite(x)) return false;
+    return true;
+}
+bool variances(std::initializer_list<float> v) {
+    for (float x : v) if (!(std::isfinite(x) && x >= 0)) return false;
+    return true;
+}
+bool extents(std::initializer_list<float> v) {
+    for (float x : v) if (!(std::isfinite(x) && x > 0)) return false;
+    return true;
+}
+
+std::string build_view(const Header& h, const std::vector<Part>& parts, View& v);
+
+}  // namespace
+
+std::string check_counts(const Header& h) {
+    if (h.layers_count > cap(h.layers)) return "layers_count " + std::to_string(h.layers_count) + " beyond the array";
+    if (h.movers_count > cap(h.movers)) return "movers_count " + std::to_string(h.movers_count) + " beyond the array";
+    if (h.objects_count > cap(h.objects)) return "objects_count " + std::to_string(h.objects_count) + " beyond the array";
+    if (h.boundaries_count > cap(h.boundaries))
+        return "boundaries_count " + std::to_string(h.boundaries_count) + " beyond the array";
+    for (pb_size_t i = 0; i < h.objects_count; ++i)
+        if (h.objects[i].class_probs_count > cap(h.objects[i].class_probs))
+            return "object " + std::to_string(h.objects[i].id) + " class_probs_count beyond the array";
+    for (pb_size_t i = 0; i < h.boundaries_count; ++i)
+        if (h.boundaries[i].line.xy_cm_count > cap(h.boundaries[i].line.xy_cm) || h.boundaries[i].line.xy_cm_count % 2)
+            return "boundary " + std::to_string(h.boundaries[i].id) + " vertex count odd or beyond the array";
+    return "";
+}
+
 std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) {
+    v = View{};
+    std::string err = build_view(h, parts, v);
+    if (!err.empty()) v = View{};           // a refused frame leaves no plane to read
+    return err;
+}
+
+namespace {
+std::string build_view(const Header& h, const std::vector<Part>& parts, View& v) {
+    if (const auto e = check_counts(h); !e.empty()) return e;
     if (!h.has_grid) return "header without grid";
     if (!grid::valid(h.grid)) return "header grid not finite (resolution > 0, finite origin, size > 0)";
     const auto& g = h.grid;
-    v = View{};
+    if (g.width > kMaxSide || g.height > kMaxSide) return "header grid larger than any profile's";
+    if (h.layers_count == 0) return "header without layers";
+    if (parts.empty()) return "frame without a chunk";
     v.width = g.width;
     v.height = g.height;
     const uint32_t cells = g.width * g.height;
-    uint32_t n_layers = 0, total = 0;
+    uint64_t n_layers = 0, total = 0;
     for (const auto& part : parts) {
         const auto* base = static_cast<const uint8_t*>(part.c.data);
+        if (!base) return "chunk without data";
+        if (reinterpret_cast<uintptr_t>(base) % alignof(SprChunkHeader)) return "chunk not aligned";
+        if (part.c.size < sizeof(SprChunkHeader)) return "chunk shorter than its header";
         const auto* ch = reinterpret_cast<const SprChunkHeader*>(base);
         if (ch->magic != kMagic) return "chunk magic";
         if (version_major(ch->version) != kMajor)                       // P1: any minor of our major
@@ -32,6 +83,9 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
         if (ch->resolution_m != g.resolution_m || ch->origin_x_m != g.origin_x_m || ch->origin_y_m != g.origin_y_m)
             return "chunk resolution/origin != header grid";
         if (ch->n_layers > kMaxLayers) return "chunk layer table too long";
+        if (ch->total_bytes > part.c.size)
+            return "chunk says " + std::to_string(ch->total_bytes) + " bytes, holds " + std::to_string(part.c.size);
+        if (table_bytes(ch->n_layers) > ch->total_bytes) return "chunk shorter than its layer table";
         n_layers += ch->n_layers;
         total += ch->total_bytes;
         const auto* tab = reinterpret_cast<const SprChunkLayer*>(ch + 1);
@@ -55,10 +109,17 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
             if (es && T.size_bytes != (chans == 1 ? cells * es : chans * align_up(cells * es)))
                 return lid + " size";
             if (v.plane[T.layer]) return lid + " twice";
+            for (uint32_t k = 0; k < j; ++k)
+                if (T.offset_bytes < uint64_t(tab[k].offset_bytes) + tab[k].size_bytes &&
+                    tab[k].offset_bytes < uint64_t(T.offset_bytes) + T.size_bytes)
+                    return lid + " overlaps layer " + std::to_string(tab[k].layer);
+            if (!std::isfinite(L->scale) || !std::isfinite(L->offset)) return lid + " scale/offset not finite";
             // ---- the SPEC: only for ids this reader knows; an unknown id is skipped (kept in the View, unread)
             if (const auto* d = layer_def(T.layer)) {
                 if (chans != 1 || d->dtype != dtype_base(T.dtype) || d->unknown != T.unknown)
                     return lid + " dtype/unknown not the spec's";
+                if (std::fabs(L->scale - d->scale) > 1e-6f * d->scale || L->offset != d->offset)
+                    return lid + " scale/offset not the spec's";
             }
             v.plane[T.layer] = base + T.offset_bytes;
             v.dtype[T.layer] = dtype_base(T.dtype);
@@ -74,11 +135,14 @@ std::string make_view(const Header& h, const std::vector<Part>& parts, View& v) 
     return "";
 }
 
+}  // namespace
+
 uint32_t conservative_class(uint32_t raw) {
     return raw <= kMaxKnownClass ? raw : static_cast<uint32_t>(system_spr_SprClass_SprClass_OTHER_OBSTACLE);
 }
 
 std::string check(const Header& h, const View& v, const std::vector<uint32_t>& required) {
+    if (const auto e = check_counts(h); !e.empty()) return e;
     if (!h.has_grid || !grid::valid(h.grid)) return "header grid not finite (resolution > 0, finite origin, size > 0)";
     if (version_major(h.version) != kMajor)                             // P1: any minor of our major
         return "header version major " + std::to_string(version_major(h.version)) + " (minor " +
@@ -93,6 +157,7 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
     } else {
         return "unknown profile " + std::to_string(h.profile);
     }
+    if (v.width != g.width || v.height != g.height) return "the view is not of this header";
     for (uint32_t req : required)
         if (!v.has(req)) return "required layer " + std::to_string(req) + " absent";
     if (!v.has(1)) return "no observed layer";
@@ -100,9 +165,8 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
     if (h.n_movers != h.movers_count || h.n_objects != h.objects_count) return "n_movers/n_objects != the lists";
     for (pb_size_t i = 0; i < h.movers_count; ++i) {
         const auto& m = h.movers[i];
-        if (!std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(m.yaw) || !std::isfinite(m.vx) ||
-            !std::isfinite(m.vy) || !(m.half_x > 0) || !(m.half_y > 0) || !(m.half_z > 0) || m.var_x < 0 ||
-            m.var_y < 0 || m.var_yaw < 0)
+        if (!finite({m.x, m.y, m.z, m.yaw, m.vx, m.vy, m.yaw_rate}) || !extents({m.half_x, m.half_y, m.half_z}) ||
+            !variances({m.var_x, m.var_y, m.var_yaw}))
             return "mover " + std::to_string(m.id) + " not a finite box with variances >= 0";
         // a mover's class: a KNOWN class that does not move is refused; an unknown value (a later minor's) is a
         // moving obstacle (P6), accepted
@@ -112,15 +176,26 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
     }
     for (pb_size_t i = 0; i < h.objects_count; ++i) {
         const auto& o = h.objects[i];
-        if (!std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.yaw) || !(o.half_x > 0) ||
-            !(o.half_y > 0) || o.height < 0 || o.class_conf > 255 || o.exist_conf > 255)
+        if (!finite({o.x, o.y, o.yaw, o.height}) || !extents({o.half_x, o.half_y}) || o.height < 0 ||
+            o.class_conf > 255 || o.exist_conf > 255)
             return "object " + std::to_string(o.id) + " not a finite box";
+        if (!finite({o.cov_xy, o.cov_xyaw, o.cov_yyaw}) ||
+            !variances({o.cov_xx, o.cov_yy, o.cov_yawyaw, o.var_half_x, o.var_half_y, o.var_height, o.var_z_bottom}))
+            return "object " + std::to_string(o.id) + " covariance not finite, or a variance < 0";
+        for (pb_size_t k = 0; k < o.class_probs_count; ++k)
+            if (o.class_probs[k] > 255) return "object " + std::to_string(o.id) + " class_probs > 255";
     }
+    for (pb_size_t i = 0; i < h.boundaries_count; ++i)
+        if (!std::isfinite(h.boundaries[i].height_m) || h.boundaries[i].height_m < 0)
+            return "boundary " + std::to_string(h.boundaries[i].id) + " height not finite";
     // unknown: an unseen cell (observed == 255) carries every layer's unknown;
-    // a seen cell carries unknown only where its confidence is 0 (SPR.md §8)
+    // a seen cell carries unknown only where its confidence is 0 (SPR.md §8). The layers above ROUGHNESS state
+    // nothing on some seen cells (no ground point, no direct point), so only the first half holds for them.
     const uint8_t* obs = v.plane[1];
     const uint32_t cells = v.cells();
-    for (uint32_t id = 2; id <= 11; ++id) {
+    for (const auto& d : kLayers) {
+        const uint32_t id = d.layer;
+        if (id == 1) continue;
         if (!v.has(id)) continue;
         // a confidence layer's 0 IS its statement ("no confidence"), on any cell
         const bool is_conf = id == 3 || id == 6;
@@ -132,7 +207,7 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
             if (unseen && !unk)
                 return "layer " + std::to_string(id) + " has a value on unseen cell " +
                        std::to_string(i);
-            if (!unseen && unk && !is_conf && !(conf && conf[i] == 0))
+            if (id <= 11 && !unseen && unk && !is_conf && !(conf && conf[i] == 0))
                 return "layer " + std::to_string(id) + " unknown on seen cell " +
                        std::to_string(i) + " without zero confidence";
         }
