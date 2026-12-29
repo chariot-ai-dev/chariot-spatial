@@ -16,6 +16,19 @@ Format: [chariot-docs migration](https://github.com/chariot-ai-dev/chariot-docs/
 | Compatibility | Wire unchanged: the schema is byte-identical (chariot-contracts). Namespaces (`ara::spr::frame`, `ara::spr::wire`, `ara::spr::range`) unchanged. **API change:** `Part::c` is a `ChunkRef`, not an `ara::rds::Chunk`, and `Pairer::on_chunk` takes a `ChunkRef`; the nodes (not migrated yet) convert at their edge. A producer whose chunk grid disagrees with its header was already out of contract; it is now refused. |
 | Archive pointer | perotheia-packages/spr stays as is until migration acceptance. |
 
+## 2026-12-29: behaviour changed after the migration
+
+After an independent review of this code. The wire and the schema are unchanged.
+
+- **Terrain memory.** It is no longer cell for cell the numpy reference. The rules that differ, the reason and the test of each: [`terrain/README.md`](terrain/README.md). For the SprTerrain node when it moves here:
+  - `update` returns a result. Every result but `ACCEPTED` left the memory untouched. A relocalisation, a new clock epoch or another source needs `reset()`.
+  - Set `Frame::stream` from the producer, run, clock and calibration. Pass `Frame::elevation_conf` and `Frame::step` when the frame has them.
+  - Publish with the time (`now`), on the clock of the stamps, so that a stopped stream ages.
+  - Fill the header's origin from `Out::origin`. `elevation_conf` comes from `Out` too.
+- **Frame checks.** `make_view` and `check` now refuse what they used to accept or read out of bounds: any count beyond its array, a frame without layers or chunks, a chunk longer than its buffer, planes that overlap, a scale or offset that is not the catalogue's, any mover, object or boundary value that is not finite, and a value of layers 12 to 18 on an unseen cell.
+- **Pairer.** A complete frame that is stale, whose stamp does not advance, or that names another source is counted and **not delivered**; before, it was delivered. `clear()` starts a new run. A transport that gives no chunk size (`ara::rds` gives 0) must pass the size of its pool, `pool_bytes`; otherwise its chunks are refused.
+- **Fixtures.** `spr_vt02_test` called class 5 a person; 5 is a wall, 9 a person. Its STEP scale was 1, not the catalogue's 0.01.
+
 ## VT-02 (`test/spr_vt02_test.cc`)
 
 - **Fixture.** A pinned producer fixture (a WC frame built byte for byte from the schema) runs against the consuming library. One condition changes per case.
