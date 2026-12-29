@@ -15,7 +15,7 @@ namespace ref = ::ara::spr::terrain_reference;
 namespace {
 
 struct Both {
-    t::Memory a{kRig, [] { t::Params p; p.mover_expire_s = p.expire_s = p.expire_m = 1e9; return p; }()};   // D4 off
+    t::Memory a{kRig, [] { t::Params p; p.guard = 0; p.mover_expire_s = p.expire_s = p.expire_m = 1e9; return p; }()};   // D4 off
     ref::Memory b{[] { std::vector<ref::Cam> r; for (auto& c : kRig) r.push_back({c.x, c.y, c.z, c.yaw_deg, c.pitch_deg}); return r; }()};
     void update(const Scene& s, const t::Pose& p, double time, bool mono = true) {
         CHECK(a.update(s.frame(), p, time, mono) == t::Update::ACCEPTED);
@@ -86,11 +86,11 @@ void the_published_floor() {
     for (int k = 0; k < 12; ++k) m.update(s, {}, 0.1 * k);
     const auto a = m.a.publish({});
     const auto b = m.b.publish({});
-    CHECK(a.cls == b.cls && a.class_conf == b.class_conf && a.height_band == b.height_band);
     int n = 0, sigma = 0, elev = 0, step = 0, inferred = 0;
     for (size_t i = 0; i < a.cls.size(); ++i) {
         CHECK((a.observed[i] == 255) == (b.observed[i] == 255));
-        if (s.obs[i]) { inferred += a.observed[i] == t::kInferred; continue; }
+        if (s.obs[i]) { inferred += a.observed[i] == t::kInferred; CHECK(a.cls[i] == 0); continue; }      // D2
+        CHECK(a.cls[i] == b.cls[i] && a.class_conf[i] == b.class_conf[i] && a.height_band[i] == b.height_band[i]);
         ++n;
         CHECK(a.observed[i] == 0 && a.age[i] == b.age[i]);
         sigma += a.sigma[i] != b.sigma[i]; elev += a.elevation[i] != b.elevation[i];

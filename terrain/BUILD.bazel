@@ -10,4 +10,18 @@ cc_library(
     srcs = ["spr_terrain.cc"],
     include_prefix = "terrain",
     copts = ["-std=c++17", "-fPIC"],
+    deps = ["//spr:spr_cadence"],
+)
+
+# From header and chunk to the memory: the pairer, the poses, and what a new epoch or a relocation does to the map.
+cc_library(
+    name = "spr_map",
+    hdrs = ["spr_map.hh"],
+    srcs = ["spr_map.cc"],
+    include_prefix = "terrain",
+    copts = ["-std=c++17", "-fPIC"],
+    deps = [
+        ":spr_terrain",
+        "//spr:spr_frame",
+    ],
 )

@@ -79,7 +79,9 @@ void refuses() {
     CHECK(m.update(wall.frame(), {0.2, 0, 0.1}, 100.1) == U::ACCEPTED);     // and it goes on
     // a pause that is real is announced, for one frame
     m.resume();
-    CHECK(m.update(floor.frame(), {NaN, 0, 0}, 107) == U::BAD_POSE);        // a refused frame does not use it up
+    CHECK(m.update(floor.frame(), {NaN, 0, 0}, 107) == U::BAD_POSE);        // whatever becomes of it
+    CHECK(m.update(floor.frame(), {}, 107) == U::STAMP_JUMP);
+    m.resume();
     CHECK(m.update(floor.frame(), {}, 107) == U::ACCEPTED && m.update(floor.frame(), {}, 112) == U::STAMP_JUMP);
     CHECK(m.update(floor.frame(), {}, 107.1) == U::ACCEPTED);               // and a wrong stamp locks nothing
     // the first frame has nothing to jump from, but must be sound
@@ -120,6 +122,15 @@ void relocated() {
     }
     for (int k = 1; k <= 3; ++k) { CHECK(!m.relocated()); CHECK(m.update(floor.frame(), there, 3 + 0.1 * k) == U::POSE_JUMP); }
     CHECK(m.relocated());
+    // another refusal between them breaks the run
+    CHECK(m.update(floor.frame(), {NaN, 0, 0}, 3.31) == U::BAD_POSE && !m.relocated());
+    for (int k = 1; k <= 4; ++k) {
+        CHECK(m.update(floor.frame(), there, 3.3 + 0.1 * k) == U::POSE_JUMP);
+        CHECK(!m.relocated());
+        CHECK(m.update(floor.frame(), {NaN, 0, 0}, 3.35 + 0.1 * k) == U::BAD_POSE);
+    }
+    for (int k = 1; k <= 3; ++k) m.update(floor.frame(), there, 4 + 0.1 * k);
+    CHECK(m.relocated());
     m.reset();
     CHECK(!m.relocated() && m.update(floor.frame(), there, 3.3) == U::ACCEPTED);
 }
@@ -134,7 +145,9 @@ void publish_is_guarded() {
     }
     CHECK(m.publish({}, NaN, -4).size == N && m.publish({}, 1e30, 10).size == 10 && m.publish({}, 1e-30, 4).size == 4);
     for (t::Params p : {[] { t::Params q; q.res = 0; return q; }(), [] { t::Params q; q.size = 0; return q; }(),
-                        [] { t::Params q; q.res = NaN; return q; }(), [] { t::Params q; q.size = 1 << 30; return q; }()}) {
+                        [] { t::Params q; q.res = NaN; return q; }(), [] { t::Params q; q.size = 1 << 30; return q; }(),
+                        [] { t::Params q; q.guard = -1; return q; }(), [] { t::Params q; q.cadence.period_s = 3; return q; }(),
+                        [] { t::Params q; q.cadence.period_s = 0.001; return q; }(), [] { t::Params q; q.cadence.period_s = NaN; return q; }()}) {
         bool threw = false;
         try { t::Memory bad(kRig, p); } catch (const std::invalid_argument&) { threw = true; }
         CHECK(threw);

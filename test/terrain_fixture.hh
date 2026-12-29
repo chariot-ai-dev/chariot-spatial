@@ -29,6 +29,9 @@ inline size_t idx(double x, double y) {
     return size_t(std::lround((y - O) / RES)) * N + size_t(std::lround((x - O) / RES));
 }
 
+// A memory without the border beyond the published window: its raw state has the cells of the fixture's frames.
+inline t::Params bare() { t::Params p; p.guard = 0; return p; }
+
 // What a cell directly shows.
 struct Obs {
     int cls = 1, conf = 230, band = 1, elev = 0, sigma = 3, points = 1, cam = 1;

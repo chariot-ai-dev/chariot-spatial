@@ -1,0 +1,55 @@
+// spr_map.cc — see spr_map.hh (HAND-OWNED).
+#include "terrain/spr_map.hh"
+
+#include <limits>
+#include <utility>
+
+namespace ara::spr::terrain {
+
+Map::Map(std::vector<Cam> rig, Params params, size_t n_streams, frame::Pairer::Release release, uint64_t stale_ns, uint32_t pool_bytes)
+    : rig_(std::move(rig)), params_(params), map_(std::make_unique<Memory>(rig_, params_)),
+      pairer_(n_streams, std::move(release), stale_ns, pool_bytes, params_.cadence) {}
+
+void Map::pump(uint64_t now_ns, const PoseAt& pose_at) {
+    pairer_.pump(now_ns, [&](const frame::Header& h, const std::vector<frame::Part>&, const frame::Delivery& d) { return take(h, d, pose_at); });
+}
+
+// A new map beside the accepted one, which it replaces only with a frame it took.
+Update Map::start_over(const Frame& f, const Pose& pose, double t, bool mono) {
+    auto next = std::make_unique<Memory>(rig_, params_);
+    const Update u = next->update(f, pose, t, mono);
+    if (u == Update::ACCEPTED) map_ = std::move(next);
+    return u;
+}
+
+bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& pose_at) {
+    const auto& v = d.view;
+    Frame f;
+    f.width = v.width; f.height = v.height;
+    f.res = double(h.grid.resolution_m); f.ox = double(h.grid.origin_x_m); f.oy = double(h.grid.origin_y_m);
+    f.observed = v.plane[1]; f.cls = v.plane[2]; f.class_conf = v.plane[3]; f.height_band = v.plane[4];
+    f.elevation = reinterpret_cast<const int16_t*>(v.plane[5]); f.elevation_conf = v.plane[6];
+    f.step = reinterpret_cast<const int8_t*>(v.plane[9]);
+    f.points = v.plane[14]; f.sigma_z = v.plane[15]; f.cams = v.plane[16];
+    f.stream = uint64_t(h.source);
+    const double t = 1e-9 * double(h.stamp_ns);
+    const bool mono = h.source != system_spr_SprSource_SprSource_SIM_TRUTH;
+    Pose pose;
+    if (!pose_at(h, pose)) pose.x = std::numeric_limits<double>::quiet_NaN();   // no pose: refused as BAD_POSE
+
+    Update u;
+    if (d.step == frame::Step::NEW_EPOCH) {
+        u = start_over(f, pose, t, mono);
+    } else {
+        if (d.step == frame::Step::RESUMED) map_->resume();     // holds for this one update, taken or not
+        u = map_->update(f, pose, t, mono);
+        if (u == Update::POSE_JUMP && map_->relocated()) {
+            u = start_over(f, pose, t, mono);
+            relocations_ += u == Update::ACCEPTED;
+        }
+    }
+    ++counts_[size_t(u)];
+    return u == Update::ACCEPTED;
+}
+
+}  // namespace ara::spr::terrain

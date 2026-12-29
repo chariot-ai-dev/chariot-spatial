@@ -14,7 +14,7 @@ const double AX = 1.05, AY = 0.25;                  // the cell under test
 const size_t A = idx(AX, AY);
 
 struct Run {                                        // a chair that stands still, 10 Hz unless told
-    t::Memory m{kRig};
+    t::Memory m{kRig, bare()};
     double time = 0, dt = 0.1, last = 0;
     t::Out step(const Scene& s) {
         if (time - last > 2) m.resume();            // a test's long pause, said as a node would say it
@@ -61,7 +61,7 @@ void appears() {
     { Run r; Obs o; o.band = 9; const auto q = r.steps(only(o), 3); CHECK(q.cls[A] == 1 && (q.height_band[A] & 8)); }
     // in one frame, a hazard and floor in the same memory cell: the hazard, in either order
     for (int side : {1, -1}) {                      // 5 cm cells at 1.03 and 1.08 m, or 1.07 and 1.02 m
-        t::Memory m(kRig);
+        t::Memory m(kRig, bare());
         Scene s; s.set(A, hazard(5)).set(A + size_t(N + side) - N);
         t::Frame f = s.frame(); f.res = 0.05; f.ox = AX - 0.05 * double((A % N)) - 0.02 * side; f.oy = AY - 0.05 * double(A / N);
         CHECK(m.update(f, {}, 0) == t::Update::ACCEPTED);
@@ -103,7 +103,7 @@ void objects_appear() {
                 while (k < 60 && left(r.step(room()))) ++k;
                 std::printf("class %d at %.1f m, %2.0f Hz: in the map from frame 1; seen once gone after 3 floor frames, seen 10 times after %d\n",
                             cls, x0, 1 / dt, k);
-                CHECKF(k >= 5 && k <= 12, "class %d at %.1f m: %d", cls, x0, k);
+                CHECKF(k == 5, "class %d at %.1f m: %d", cls, x0, k);
             }
 }
 
@@ -159,7 +159,7 @@ void mixed_hazards() {
                 o = r.steps(strip(), 2);            // seen last 2 floor frames ago: 3 are needed
                 CHECKF(!plain_floor(o, A) && o.cls[A] > 1, "%d, then %d x %d, 2 floor frames: class %d", first, n, then, o.cls[A]);
                 const int more = frames_to_clear(r, strip());
-                CHECKF(more >= 3 && more <= 8, "%d, then %d x %d: gone after 2 + %d", first, n, then, more);
+                CHECKF(more == 3, "%d, then %d x %d: gone after 2 + %d", first, n, then, more);
             }
     {   // the review's sequence: a person, two kerbs, one floor
         Run r; r.steps(strip(), 8);
@@ -196,13 +196,15 @@ void mixed_hazards() {
         r.time = 1.9;                               // by then the smoothed map alone would say less
         const auto o = r.step(Scene());
         CHECKF(o.cls[A] == is && o.height_band[A] == 6, "%d, then %d: class %d bands %d", was, is, o.cls[A], o.height_band[A]);
+        const auto late = r.m.publish({}, 0, 0, 2.5);       // the person expired, and his band with him
+        CHECKF(late.cls[A] == 5 && late.height_band[A] == (was == 5 ? 2 : 4), "class %d bands %d", late.cls[A], late.height_band[A]);
     }
     // two input cells of 5 cm in one memory cell, in either order: the surer class, both bands; and unresolved beats ground
     auto pair = [](Obs a, Obs b, bool turned, double later = 0) {
         if (turned) std::swap(a, b);
         Scene s; s.set(A, a).set(A + 1, b);
         t::Frame f = s.frame(); f.res = 0.05; f.ox = AX - 0.025 - 0.05 * double(A % N); f.oy = AY - 0.05 * double(A / N);
-        t::Memory m(kRig);
+        t::Memory m(kRig, bare());
         CHECK(m.update(f, {}, 0) == t::Update::ACCEPTED);
         if (later > 0) { m.resume(); CHECK(m.update(Scene().frame(), {}, later) == t::Update::ACCEPTED); }
         return m.publish({});
@@ -243,6 +245,13 @@ void one_vote_a_frame() {
     Run q; Scene s; for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) s.put(AX + .1 * x, AY + .1 * y, hazard(5));
     q.step(s);
     for (auto& [n, v] : q.m.state()) if (n == "L") CHECK(std::fabs((*v)[A] - 0.85) < 1e-12);
+    for (int side : {1, -1}) {                      // a wall and floor in one memory cell, in either order: nothing is taken
+        Scene two; two.set(A, hazard(5)).set(size_t(long(A) + side));
+        t::Frame f = two.frame(); f.res = 0.05; f.ox = AX - 0.05 * double(A % N) - 0.02 * side; f.oy = AY - 0.05 * double(A / N);
+        t::Memory b(kRig, bare());
+        CHECK(b.update(f, {}, 0) == t::Update::ACCEPTED);
+        for (auto& [n, v] : b.state()) if (n == "L") CHECKF((*v)[A] >= 0.85 - 1e-12, "%.3f", (*v)[A]);
+    }
     // an unresolved cell clears nothing on its way
     Run u; u.step(Scene().put(3.05, AY, unresolved()));
     for (auto& [n, v] : u.m.state()) if (n == "L") CHECK(std::all_of(v->begin(), v->end(), [](double x) { return x == 0; }));
@@ -253,8 +262,13 @@ void inferred() {
     Run r;
     auto o = r.step(Scene().set(P));
     CHECK(o.observed[P] == 0 && o.age[P] == 0 && o.elevation_conf[P] == 255);
-    CHECKF(o.cls[Q] == 1 && o.observed[Q] == t::kInferred && o.age[Q] == 255 && o.elevation_conf[Q] == 0,
-           "a neighbour's floor: observed %d age %d", o.observed[Q], o.age[Q]);
+    CHECKF(o.cls[Q] == 0 && o.class_conf[Q] == 0 && o.observed[Q] == t::kInferred && o.age[Q] == 255 && o.elevation_conf[Q] == 0,
+           "a neighbour's floor is no floor here: class %d observed %d age %d", o.cls[Q], o.observed[Q], o.age[Q]);
+    CHECK(o.elevation[Q] == 0);                     // only its height is guessed
+    {   // a neighbour's wall is a warning
+        Run w; const auto v = w.step(Scene().set(P, hazard(5)));
+        CHECK(v.cls[Q] == 5 && v.observed[Q] == t::kInferred && v.age[Q] == 255 && (v.height_band[Q] & 6));
+    }
     // the footprint splat (points = 0) is no direct observation, and adds nothing
     Obs splat; splat.points = 0;
     CHECK(Run().step(only(splat)).observed[A] == 255);
@@ -288,7 +302,7 @@ void expires() {
         CHECK(o.cls[A] == 5 && o.age[A] == 199);
     }
     {   // 10 m of driving
-        t::Memory m(kRig); const Scene wall = only(hazard(5)), none;
+        t::Memory m(kRig, bare()); const Scene wall = only(hazard(5)), none;
         m.update(wall.frame(), {}, 0);
         auto turn = [&](int k) { return t::Pose{0.25 * (k % 2), 0, 0}; };   // to and fro, 0.25 m a time
         int k = 1;
@@ -303,6 +317,16 @@ void expires() {
         Run r; r.step(Scene().put(AX, AY, up).put(AX + 0.1, AY, up)); r.time = 201;
         const auto o = r.step(Scene().put(AX, AY, flat).put(AX + 0.1, AY, flat));
         CHECK(o.cls[A] == 1 && o.age[A] == 0 && o.elevation[A] == NOEL && o.step[A] == -128 && o.sigma[A] == 255);
+    }
+    for (double later : {0.5, 1.0, 1.9}) {          // a publish at a later time says what an empty frame then would
+        Run a; Scene s = strip(); s.put(5.05, AY, hazard(9)).put(5.05, 1.05, hazard(5)).put(3.05, 1.05, {}).put(3.05, 1.15, hazard(10));
+        Obs weak; weak.conf = 120; s.put(4.85, AY, weak);          // 4.95 lies between: a person by votes, then no longer
+        a.steps(s, 3);
+        const auto o = a.m.publish({}, 0, 0, 0.2 + later);
+        Run b = a; b.time = 0.2 + later;
+        const auto q = b.step(Scene());
+        CHECKF(o.cls == q.cls && o.height_band == q.height_band && o.age == q.age, "%.1f s", later);
+        CHECK(a.m.publish({}).cls[idx(4.95, AY)] == 9 && o.cls[idx(4.95, AY)] == 0);
     }
     {   // a stream that stopped: the caller's clock ages the map, and must agree with the stamps
         Run r; r.steps(strip(), 8); r.step(only(hazard(9)));
@@ -357,6 +381,33 @@ void kerbs() {
         CHECKF(o.cls[a] == 2 && o.cls[b] == 2 && o.step[a] == 15 && o.step[b] == -15 && o.class_conf[a] > 240 && o.age[a] == 1,
                "classes %d %d, step %d, confidence %d, age %d", o.cls[a], o.cls[b], o.step[a], o.class_conf[a], o.age[a]);
     }
+    {   // the same with 50 cm between them: what shows such a step is named a drop
+        Scene side[2]; for (int i = 0; i < 10; ++i) { Obs o; o.sigma = 1; o.elev = i >= 5 ? 50 : 0; side[i >= 5].put(AX + 0.1 * i, AY, o); }
+        Run r; t::Out o; for (int k = 0; k < 8; ++k) o = r.step(side[k % 2]);
+        const size_t a = idx(AX + 0.4, AY);
+        CHECKF(o.cls[a] == 3 && o.step[a] == 50, "class %d step %d", o.cls[a], o.step[a]);
+    }
+    // two steps at one cell, 15 and 50 cm, in either order: it is the drop; a wall's height beside it is no step of the floor
+    for (bool turned : {false, true}) {
+        const int e[] = {0, 15, -35};
+        Scene s;
+        for (int i = 0; i < 3; ++i) { Obs o; o.sigma = 1; o.elev = e[turned ? 2 - i : i]; s.put(AX - 0.1 + 0.1 * i, AY, o); }
+        t::Memory m(kRig, bare()); m.update(s.frame(), {}, 0);
+        const auto F = m.fused();
+        CHECKF(F.cls[A] == 3 && std::fabs(std::fabs(F.step[A]) - 0.5) < 1e-6, "class %d step %.2f", F.cls[A], F.step[A]);
+    }
+    for (bool turned : {false, true}) {             // the same from the cell before it on each axis
+        Obs a, b, o; a.sigma = b.sigma = o.sigma = 1; a.elev = turned ? 50 : 15; b.elev = turned ? 15 : 50;
+        t::Memory m(kRig, bare()); m.update(Scene().put(AX, AY, o).put(AX - 0.1, AY, a).put(AX, AY - 0.1, b).frame(), {}, 0);
+        const auto F = m.fused();
+        CHECKF(F.cls[A] == 3 && std::fabs(F.step[A] - 0.5) < 1e-6, "class %d step %.2f", F.cls[A], F.step[A]);
+    }
+    {
+        Obs a, b, w = hazard(5); a.sigma = b.sigma = w.sigma = 1; b.elev = 15; w.elev = 95;
+        t::Memory m(kRig, bare()); m.update(Scene().put(AX - 0.1, AY, a).put(AX, AY, b).put(AX + 0.1, AY, w).frame(), {}, 0);
+        const auto F = m.fused();
+        CHECKF(F.cls[A] == 2 && std::fabs(F.step[A] + 0.15) < 1e-6, "class %d step %.2f", F.cls[A], F.step[A]);
+    }
     // noise is no kerb: 6 cm with sigma 3 cm. Its raw step is kept, with its sign, though far away the smoothed one shrinks
     for (double x0 : {AX, 5.05}) {
         Scene s; for (int i = 0; i < 10; ++i) { Obs o; o.elev = i == 5 ? 6 : 0; s.put(x0 + 0.1 * i, AY, o); }
@@ -368,7 +419,7 @@ void kerbs() {
     {   // the producer's own step
         Scene s = strip(); std::vector<int8_t> st(N * N, -128); st[A] = -9;
         t::Frame f = s.frame(); f.step = st.data();
-        t::Memory m(kRig); m.update(f, {}, 0); CHECK(m.publish({}).step[A] == -9);
+        t::Memory m(kRig, bare()); m.update(f, {}, 0); CHECK(m.publish({}).step[A] == -9);
     }
 }
 
@@ -376,40 +427,40 @@ void numbers() {
     // the reference's formulas at A, camera 0, one mono floor sample, sigma 3 cm
     const double dx = AX - 0.4, dy = AY - 0.3, rng = std::sqrt(dx * dx + dy * dy + 0.49), bias = 0.05 * rng * (0.7 / rng);
     auto at = [&](const t::Memory& m, const char* n, size_t i) { for (auto& [k, v] : m.state()) if (k == n) return (*v)[i]; return -1.0; };
-    t::Memory m(kRig);
+    t::Memory m(kRig, bare());
     const Scene floor = only({}), none;
     m.update(floor.frame(), {}, 0);
     CHECK(std::fabs(m.fused().sigma[A] - std::hypot(0.03, bias)) < 1e-9);
-    t::Memory truth(kRig); truth.update(floor.frame(), {}, 0, false);
+    t::Memory truth(kRig, bare()); truth.update(floor.frame(), {}, 0, false);
     CHECK(std::fabs(truth.fused().sigma[A] - 0.03) < 1e-9);
     // forgetting: 10 s halve the weight
     m.resume(); m.update(none.frame(), {}, 10);
     CHECK(std::fabs(at(m, "w", A) - 0.5) < 1e-9);
     // 5 m of driving halve it; the window rolls, the cell keeps its place in the odometry frame
-    t::Memory d(kRig); d.update(floor.frame(), {}, 0);
+    t::Memory d(kRig, bare()); d.update(floor.frame(), {}, 0);
     for (int k = 1; k <= 20; ++k) d.update(none.frame(), {0.25 * k, 0, 0}, 1e-3 * k);
     CHECKF(d.count(t::Update::ACCEPTED) == 21 && std::fabs(at(d, "w", A - 50) - 0.5 * std::pow(0.5, 0.002)) < 1e-9, "w %.4f", at(d, "w", A - 50));
     // a yaw of +90 degrees: base_link (1.05, 0.25) is odometry (-0.25, 1.05)
-    t::Memory y(kRig); y.update(only(hazard(5)).frame(), {0, 0, std::acos(-1.0) / 2}, 0);
+    t::Memory y(kRig, bare()); y.update(only(hazard(5)).frame(), {0, 0, std::acos(-1.0) / 2}, 0);
     CHECK(y.fused().cls[idx(-0.25, 1.05)] == 5 && y.fused().seen[idx(0.25, -1.05)] == 0);
     CHECK(occupied(y.publish({0, 0, std::acos(-1.0) / 2}), A));
     // hits, static and mover apart
     for (auto [cls, on, off] : {std::tuple{5, "L", "Lm"}, std::tuple{9, "Lm", "L"}}) {
-        t::Memory h(kRig); h.update(only(hazard(cls)).frame(), {}, 0);
+        t::Memory h(kRig, bare()); h.update(only(hazard(cls)).frame(), {}, 0);
         CHECK(std::fabs(at(h, on, A) - 0.85) < 1e-12 && at(h, off, A) == 0 && std::fabs(at(h, on, N * N + A) - 0.85) < 1e-12);
     }
     // old bias goes with the old evidence. 60 cm up the ray is flatter: another bias. 10 s later that evidence, and its
     // bias, weigh half.
     {
         Obs near; near.sigma = 30; near.elev = 0; Obs high = near; high.elev = 20;
-        t::Memory b(kRig); b.update(only(high).frame(), {}, 0); b.resume(); b.update(only(near).frame(), {}, 10);
+        t::Memory b(kRig, bare()); b.update(only(high).frame(), {}, 0); b.resume(); b.update(only(near).frame(), {}, 10);
         const double r2 = std::sqrt(dx * dx + dy * dy + 0.25), b2 = 0.05 * r2 * (0.5 / r2);
         const double want = std::sqrt(1 / (1.5 / 0.09) + (0.5 * b2 * b2 + bias * bias) / 1.5);
         CHECKF(std::fabs(b.fused().sigma[A] - want) < 1e-9, "%.6f for %.6f", b.fused().sigma[A], want);
     }
     // a height the producer has no confidence in is no height
     { std::vector<uint8_t> ec(N * N, 0); const Scene s = strip(); t::Frame f = s.frame(); f.elevation_conf = ec.data();
-      t::Memory q(kRig); q.update(f, {}, 0); CHECK(q.publish({}).elevation[A] == NOEL); }
+      t::Memory q(kRig, bare()); q.update(f, {}, 0); CHECK(q.publish({}).elevation[A] == NOEL); }
 }
 
 void confidence() {
@@ -417,14 +468,15 @@ void confidence() {
     Run r; r.steps(only({}), 8);
     auto o = r.step(only(hazard(9, 120)));
     CHECK(o.cls[A] == 9 && o.class_conf[A] == 120);
-    // the smoothed map alone, once the hazard has been counted down, and still occupied
-    Run s; Obs w = hazard(5, 255);
-    s.steps(only({}), 30); s.steps(only(w), 12);
-    for (int k = 0; k < 5; ++k) o = s.step(only({}));
-    CHECK(o.cls[A] == 5);
+    // votes hold nothing that enough ground has cleared
+    { Run s; s.steps(only(hazard(5, 255)), 12); CHECK(occupied(s.steps(only({}), 4), A) && plain_floor(s.step(only({})), A)); }
+    // the smoothed map alone: a wall that only the neighbour's kernel gives has the votes' share
+    Run s; const size_t Q = idx(4.95, 0.25);
+    o = s.step(Scene().put(5.05, 0.25, hazard(5, 255)));
+    CHECK(o.cls[Q] == 5 && o.observed[Q] == t::kInferred);
     double wall = 0, tot = 0;
-    for (auto& [n, v] : s.m.state()) if (n == "alpha") for (int c = 0; c < 14; ++c) { tot += (*v)[size_t(c) * N * N + A]; if (c == 5) wall = (*v)[size_t(c) * N * N + A]; }
-    CHECKF(std::abs(o.class_conf[A] - int(std::lround(255 * wall / tot))) <= 1, "%d for %.1f", o.class_conf[A], 255 * wall / tot);
+    for (auto& [n, v] : s.m.state()) if (n == "alpha") for (int c = 0; c < 14; ++c) { tot += (*v)[size_t(c) * N * N + Q]; if (c == 5) wall = (*v)[size_t(c) * N * N + Q]; }
+    CHECKF(std::abs(o.class_conf[Q] - int(std::lround(255 * wall / tot))) <= 1, "%d for %.1f", o.class_conf[Q], 255 * wall / tot);
     // a kerb made from heights is as sure as the heights differ: 15 cm with sigma 1 cm each side
     Scene k; for (int i = 0; i < 10; ++i) { Obs q; q.sigma = 1; q.elev = i >= 5 ? 15 : 0; k.put(AX + 0.1 * i, AY, q); }
     CHECK(Run().step(k).class_conf[idx(AX + 0.5, AY)] == 255);

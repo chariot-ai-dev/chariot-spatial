@@ -144,8 +144,17 @@ void ground_beside_it() {
     t::Memory u = m;
     u.update(shifted(Scene().set(B, unresolved())), {}, 0.4);       // seen since, and not resolved
     CHECK(!plain_floor(u.publish({}, 0.05, 320), without));
-    m.update(shifted(only), {}, 0.4);                               // the hazard is newer than the ground
-    CHECK(!plain_floor(m.publish({}, 0.05, 320), without));
+    t::Memory w = m;
+    w.update(shifted(Scene().set(B - 1, hazard(5))), {}, 0.35);
+    for (int k = 0; k < 6; ++k) w.update(shifted(Scene().set(B - 1).set(B, under)), {}, 0.36 + 0.01 * k);
+    CHECK(plain_floor(w.publish({}, 0.05, 320), with));
+    w.update(shifted(Scene().set(B - 1, unresolved())), {}, 0.5);   // an unresolved view of one half leaves the other
+    o = w.publish({}, 0.05, 320);
+    CHECK(o.cls[with] == 0 && o.observed[with] == 0 && o.cls[without] == 1);
+    m.update(shifted(only), {}, 0.4);                               // the hazard again, beside the ground
+    o = m.publish({}, 0.05, 320);
+    CHECK(o.cls[with] == 5 && o.cls[without] == 1 && o.observed[without] == 4);
+    CHECK(m.publish({}).cls[B] == 5);                               // a cell of 10 cm holds both: the hazard
     // where the smoothed heights make a kerb, all of the cell is one
     t::Memory k(kRig);
     Scene side[2];
@@ -155,6 +164,51 @@ void ground_beside_it() {
     Obs low; low.sigma = 1;
     k.update(shifted(Scene().set(B - 1, hazard(2)).set(B, low)), {}, 0.8);
     CHECK(k.publish({}, 0.05, 320).cls[without] == 2);
+}
+
+// Bands, age and the overhang are those of the parts an output cell reaches, on a grid as fine as the parts.
+void parts_keep_their_own() {
+    const size_t B = idx(1.05, 0.25);
+    auto fine = [](double x) { return size_t(std::lround((0.2375 + 4 - 0.0125) / 0.025)) * 320 + size_t(std::lround((x + 4 - 0.0125) / 0.025)); };
+    const size_t first = fine(1.0125), second = fine(1.0375), third = fine(1.0625);
+    auto shifted = [](const Scene& s) { t::Frame f = s.frame(); f.ox += 0.03; return f; };   // input cells [0.93, 1.03), [1.03, 1.13)
+    Obs low = hazard(5), high = hazard(5); low.band = 2; high.band = 8;
+    t::Memory m(kRig);
+    m.update(shifted(Scene().set(B - 1, low)), {}, 0);
+    m.update(shifted(Scene().set(B, high)), {}, 0.5);
+    auto o = m.publish({}, 0.025, 320);
+    CHECKF(o.height_band[first] == 2 && o.height_band[second] == 10 && o.height_band[third] == 8, "bands %d %d %d",
+           o.height_band[first], o.height_band[second], o.height_band[third]);
+    CHECKF(o.age[first] == 5 && o.observed[first] == 1 && o.age[second] == 0 && o.age[third] == 0, "ages %d %d %d", o.age[first], o.age[second], o.age[third]);
+    // two walls over one part, in either order: the surer names it
+    for (bool turned : {false, true}) {
+        Obs a = hazard(5, 90), b = hazard(7, 200);
+        if (turned) std::swap(a, b);
+        t::Memory q(kRig);
+        q.update(shifted(Scene().set(B - 1, a).set(B, b)), {}, 0);
+        o = q.publish({}, 0.025, 320);
+        CHECKF(o.cls[second] == 7 && o.class_conf[second] == 200, "class %d confidence %d", o.cls[second], o.class_conf[second]);
+    }
+    // ground, then something above half of a part: the ground is as old as it was, and the part lies under it
+    t::Memory g(kRig);
+    Obs under; under.band = 1 | 8;
+    g.update(Scene().set(B - 1).set(B).set(B + 1).frame(), {}, 0);
+    g.update(shifted(Scene().set(B - 1, under)), {}, 0.5);
+    o = g.publish({}, 0.025, 320);
+    CHECKF(o.cls[second] == 1 && o.height_band[second] == 9 && o.height_band[third] == 1, "class %d bands %d %d", o.cls[second], o.height_band[second], o.height_band[third]);
+}
+
+// The storage for hazards is given back when they are cleared, expire or leave the window.
+void storage_stays_small() {
+    t::Params p; p.size = 40;
+    t::Memory m(kRig, p);
+    const Scene wall = Scene().fill([](double x, double y, Obs& o) { o = hazard(5); return x > 1 && x < 1.5 && std::fabs(y) < 0.5; });
+    size_t early = 0;
+    for (int k = 0; k < 600; ++k) {
+        CHECK(m.update(wall.frame(), {0.35 * k, 0, 0}, 0.1 * k) == t::Update::ACCEPTED);
+        if (k == 60) early = m.hazard_slots();
+    }
+    CHECKF(m.hazard_slots() == early && early <= 50 * 50, "%zu slots, %zu before", m.hazard_slots(), early);
 }
 
 // A wall first seen on a turned chair, over floor seen before: no hole in it, from any later heading.
@@ -185,11 +239,12 @@ void a_wall_seen_while_turned() {
 
 // Floors at the window's two edges, 0 cm and 30 cm, are 16 m apart: no kerb and no step between them.
 void the_border_is_the_end() {
-    for (bool along_y : {false, true}) {
+    for (int guard : {0, 5}) for (bool along_y : {false, true}) {
         Scene s;
         auto P = [&](int i) { return along_y ? size_t(i) * N + 80 : size_t(80) * N + size_t(i); };
         for (int i : {0, 1, 2, 3, 4, 155, 156, 157, 158, 159}) { Obs o; o.sigma = 1; o.elev = i > 100 ? 30 : 0; s.set(P(i), o); }
-        t::Memory m(kRig);
+        t::Params p; p.guard = guard;
+        t::Memory m(kRig, p);
         for (int k = 0; k < 8; ++k) m.update(s.frame(), {}, 0.1 * k);
         const auto o = m.publish({});
         for (int i : {0, 159}) CHECKF(o.cls[P(i)] == 1 && o.step[P(i)] == 0, "edge %d: class %d step %d", i, o.cls[P(i)], o.step[P(i)]);
@@ -229,6 +284,8 @@ int main() {
     a_shift_loses_nothing();
     floor_beside_it_clears_nothing();
     ground_beside_it();
+    parts_keep_their_own();
+    storage_stays_small();
     a_wall_seen_while_turned();
     the_border_is_the_end();
     boxes();
