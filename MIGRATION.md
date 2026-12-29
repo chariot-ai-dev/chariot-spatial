@@ -49,6 +49,48 @@ Format: [chariot-docs migration](https://github.com/chariot-ai-dev/chariot-docs/
 
 The branch's three commits were rebased on 5dd0c62. Its two `docs/SPR-EXTENSIONS.md` §6 commits and the test part of the P10 commit are here: `test/spr_compat_test.cc` T8 (an old reader accepts an object carrying every P10 field) and T9 (every P10 value round-trips). The schema is in chariot-contracts 78eeec1. The original author is kept. All 7 tests pass with both repos overlaid on master 2f76334. The P10 encoded header is 245 B, against a static max of 14,197 B.
 
+| Field | Content |
+|---|---|
+| Source | perotheia-packages/spr, branch `perception-ext`, `39436fef68c5b8039607dd363cde55bd8c0fa1f0`: three commits on `0d7cbdfa35b854b0c3f0887c3ecb742e6e4b7ad5` (`b6f397101b80483a65799a5202cf55b80cd0351d`, `1740c2afce911189b411cd57077fee29975d0a23`, `39436fef68c5b8039607dd363cde55bd8c0fa1f0`). Paths: `docs/SPR-EXTENSIONS.md`, `src/impl/spr_compat_test.cc`, `system/spr/package.art`. Replaces "not taken" in the Source row above. |
+| Destination | `docs/SPR-EXTENSIONS.md` and `test/spr_compat_test.cc` here (46ac402, 8239bed, 01ca8b1). The schema is in chariot-contracts 78eeec1 (commit map below). |
+| Split method | Rebased on 5dd0c62 without conflicts, then each part applied to the repository that owns its path. No squash. 39436fe is split one-to-two: its test hunk is 01ca8b1 here (path `src/impl/` → `test/`, as in the restructure), its `package.art` hunk is chariot-contracts 78eeec1. Author and author date kept. The intermediate rebased SHAs are not kept; the map uses the original branch SHAs. |
+| Removed / generated | None here. The regenerated `spr.proto`/`spr.options` are in chariot-contracts 78eeec1. |
+| Licence | No licence file in the source (`39436fe`, `5dd0c62`); the org licence is an open owner decision. `license_review: pending` in the master lock. |
+| Secrets | The three source commits (messages and diffs), the full content of every file they touch at those commits, and the diffs of the four destination commits (46ac402, 8239bed, 01ca8b1; chariot-contracts 78eeec1): **none** (scan below). |
+| Compatibility | Master [`08d7b8c`](https://github.com/chariot-ai-dev/chariot/commit/08d7b8c7f19bef788ed95256652229b190cedd3a) pins this repository at `23213e0` and chariot-contracts at `ca8e8bd`; the pins are the same at `3c4e107` and `74aa5b3`. Current run record: [chariot-testing 8971afb runs/2026-12-29-chariot-3c4e107-cold-g0.md](https://github.com/chariot-ai-dev/chariot-testing/blob/8971afb7e3659933039ecf70353461a0d8cb3f6a/runs/2026-12-29-chariot-3c4e107-cold-g0.md): cold G0 PASS at master 3c4e107, `@chariot_spatial//test:all` 5/5 (spr_compat_test carries T8/T9), `@chariot_contracts//test:all` 2/2. Earlier: the master lock bump [`74aa5b3`](https://github.com/chariot-ai-dev/chariot/commit/74aa5b3520131a95d23994a83da5666614373189), 7/7 uncached. |
+| Archive pointer | perotheia-packages/spr (`https://github.com/perotheia-packages/spr.git`), branch `perception-ext` at `39436fe`, kept read-only until migration acceptance. This is policy only: the GitHub archive flag is not set. |
+
+Commit map, both destinations:
+
+| spr `perception-ext` | chariot-contracts | chariot-spatial | Relation | Content check |
+|---|---|---|---|---|
+| `b6f397101b80483a65799a5202cf55b80cd0351d` (§6 worked example) | none | `46ac402481501fac2c3febeea416a2802c1b8db7` | one-to-one | patch-id `3e095d7c…` and `docs/SPR-EXTENSIONS.md` blob `f686a3fa…` on both sides |
+| `1740c2afce911189b411cd57077fee29975d0a23` (§6 P10 revision) | none | `8239bed71f8241189395c0a57e65a53ff0d8f149` | one-to-one | patch-id `5d0c50f4…` and blob `efa7c7e2…` on both sides |
+| `39436fef68c5b8039607dd363cde55bd8c0fa1f0` (P10 schema, T8/T9) | `78eeec18b15e40995308bfeb8d126c87b804dc56` (`system/spr/package.art`) | `01ca8b19511897c5be2a6145b77b3d78c4a05fd6` (`src/impl/spr_compat_test.cc` → `test/spr_compat_test.cc`) | one-to-two split | `package.art` patch-id `4a8bc89b…` on both sides. Test: the 52 non-blank added lines hash to sha256 `ab00881e…` on both sides; the context differs only by the restructure's include paths (`impl/` → `spr/`) |
+| none | `ca8e8bd117322c8ade4c3a0632878dd786086aea` | `23213e0aa6d5f16c124d1effe46c38fb7fde2a19` | record only | `MIGRATION.md` |
+
+The codegen check (the regenerated `spr.proto`/`spr.options` are byte-identical to the rebased source's) is in chariot-contracts MIGRATION.md, P10 section.
+
+Method (pascal, 2026-12-29; `$SPR` a clone of perotheia-packages/spr, `$S` this repository, `$C` chariot-contracts):
+
+```sh
+# messages, author and author date
+git -C $SPR log --format='%H %an %ad %s' --date=iso-strict 0d7cbdf..origin/perception-ext
+git -C $S   log --format='%H %an %ad %s' --date=iso-strict 1be624b..23213e0
+git -C $C   log --format='%H %an %ad %s' --date=iso-strict 7d55e6b..ca8e8bd
+# per-file patch-id and blob hash
+pid() { git -C $1 show $2 -- $3 | git patch-id --stable; }
+pid $SPR b6f3971 docs/SPR-EXTENSIONS.md;  pid $S 46ac402 docs/SPR-EXTENSIONS.md   # 3e095d7c…
+pid $SPR 1740c2a docs/SPR-EXTENSIONS.md;  pid $S 8239bed docs/SPR-EXTENSIONS.md   # 5d0c50f4…
+pid $SPR 39436fe system/spr/package.art;  pid $C 78eeec1 system/spr/package.art   # 4a8bc89b…
+git -C $SPR rev-parse b6f3971:docs/SPR-EXTENSIONS.md; git -C $S rev-parse 46ac402:docs/SPR-EXTENSIONS.md   # f686a3fa…
+git -C $SPR rev-parse 1740c2a:docs/SPR-EXTENSIONS.md; git -C $S rev-parse 8239bed:docs/SPR-EXTENSIONS.md   # efa7c7e2…
+git -C $SPR show 39436fe -- src/impl/spr_compat_test.cc | grep '^+[^+]' | sha256sum   # ab00881e…
+git -C $S   show 01ca8b1 -- test/spr_compat_test.cc     | grep '^+[^+]' | sha256sum   # ab00881e…
+```
+
+Secret scan: `git -C $SPR show b6f3971 1740c2a 39436fe`, `git show <commit>:<file>` for every file those commits touch, `git -C $S show 46ac402 8239bed 01ca8b1` and `git -C $C show 78eeec1`, each searched with `grep -cE` for PEM private keys; GitHub, Hugging Face, AWS, Slack, OpenAI-style and Google API keys; password, secret, token and API-key assignments; signed-URL parameters (`X-Amz-Signature`, `X-Amz-Credential`, `sig=`, `token=`, `Signature=`); private IPv4 ranges (10/8, 172.16/12, 192.168/16); home-directory paths; `claude.ai`; `.pem`, `.key`, `.p12` names. Result: 0 hits. Also 0 IPv4 addresses of any range and 0 URLs. A planted positive control hit 5/5. gitleaks and trufflehog are not installed on pascal.
+
 ## Follow-ups owned here
 
 - **Node migration (SprConsumer, SprTerrain):** the RDS adapter converts `ara::rds::Chunk` ↔ `ChunkRef`. It must
