@@ -520,6 +520,35 @@ void recovery() {
     }
 }
 
+// What the map tolerates of the localisation, and what it does not (terrain/README.md, Limits). The chair stands still at
+// zero; the reported pose has moved by e since the wall was seen. The wall fills the cell at A.
+void registration() {
+    const auto shown = [](Sys& s, double e, bool floor_seen, int frames, double step) {
+        Scene around;
+        for (int j = -3; j <= 3; ++j) for (int i = -3; i <= 3; ++i) if (i || j) around.put(AX + 0.1 * i, AY + 0.1 * j, ground());
+        for (int k = 0; k < 8; ++k) s.put(Scene(around).set(A, ground()), {}, 0.1 * k);
+        s.put(Scene(around).set(A, hazard(5)), {}, 0.8);
+        for (int k = 1; k <= frames; ++k) s.put(floor_seen ? around : none, {std::min(e, step * k), 0, 0}, 0.8 + 0.1 * k);
+        return int(s.at({e, 0, 0}, 0.8 + 0.1 * frames).cls[A]);      // at the wall's true place
+    };
+    for (bool floor_seen : {false, true})
+        both("an error of up to 2.5 cm", [&](Sys& s) { CHECK(shown(s, 0.025, floor_seen, 8, 0.025) == 5); });
+    // hazard and ground each wrong by e, in opposite directions: at the bound of 2.5 cm the wall stays, at 5 cm it is gone
+    both("hazard and ground each wrong by e", [&](Sys& s) {
+        for (double e : {0.025, 0.05}) {
+            const double base = e < 0.03 ? 0 : 3;
+            Scene around;
+            for (int j = -3; j <= 3; ++j) for (int i = -3; i <= 3; ++i) if (i || j) around.put(AX + 0.1 * i, AY + 0.1 * j, ground());
+            for (int k = 0; k < 8; ++k) s.put(Scene(around).set(A, ground()), {}, base + 0.1 * k);
+            s.put(Scene(around).set(A, hazard(5)), {-e, 0, 0}, base + 0.8);
+            for (int k = 0; k < 8; ++k) s.put(around, {k % 2 ? e : -e, 0, 0}, base + 0.9 + 0.1 * k);
+            SHOWS(s.at({}, base + 1.6), A, e < 0.03 ? 5 : 1);
+        }
+    });
+    // A LIMIT, not a wish: neither the speed limit nor the agreement of increments sees 2 cm a frame
+    both("a drift of 2 cm a frame", [&](Sys& s) { CHECK(shown(s, 0.2, false, 10, 0.02) == 1); });
+}
+
 // A reset declared by the caller, and the token that says in which frame of coordinates the map is.
 void declared_reset() {
     Chain c;
@@ -573,6 +602,7 @@ int main() {
     the_edge();
     scores_and_steps();
     transactions();
+    registration();
     recovery();
     declared_reset();
     cadence();
