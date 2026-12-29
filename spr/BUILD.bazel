@@ -24,6 +24,7 @@ cc_library(
     include_prefix = "spr",
     copts = COPTS,
     deps = [
+        ":spr_cadence",
         ":spr_grid",
         ":spr_wire",
         "@chariot_contracts//proto/system/spr:spr_proto",
@@ -46,4 +47,12 @@ cc_library(
     include_prefix = "spr",
     copts = COPTS,
     deps = ["@chariot_contracts//proto/system/spr:spr_proto"],
+)
+
+# How often a producer sends: the one setting behind the pairer's and the terrain memory's time limits.
+cc_library(
+    name = "spr_cadence",
+    hdrs = ["spr_cadence.hh"],
+    include_prefix = "spr",
+    copts = COPTS,
 )

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <stdexcept>
 
 namespace ara::spr::frame {
 
@@ -226,6 +227,11 @@ std::string check_frame(const Header& h, const std::vector<Part>& parts, View* o
 
 // ---- Pairer -------------------------------------------------------------------
 
+uint64_t Pairer::step_ns(const Cadence& c) {
+    if (!c.valid()) throw std::invalid_argument("frame::Pairer: a frame period outside 0.01 to 1 s");
+    return uint64_t(std::llround(c.step_s() * 1e9));
+}
+
 void Pairer::drop(uint64_t seq) {
     headers_.erase(seq);
     auto pt = parts_.find(seq);
@@ -300,14 +306,14 @@ void Pairer::take(const Header& h, const std::vector<Part>& parts, uint64_t now,
         if (same && follows(at.stamp, last_.stamp)) {
             step = Step::NEXT;
             next_n_ = 0;                        // the old stream lives: whatever else was seen is not confirmed
-        } else if (same && at.stamp <= last_.stamp && last_.stamp - at.stamp <= clock_.max_step_ns) {
+        } else if (same && at.stamp <= last_.stamp && last_.stamp - at.stamp <= max_step_ns_) {
             next_n_ = 0;
             return refuse(st_.stamp_regress, "a stamp not after the last one");
         } else {
             next_n_ = next_n_ > 0 && at.source == next_.source && follows(at.stamp, next_.stamp) ? next_n_ + 1 : 1;
             next_ = at;
             const bool ahead = same && at.stamp > last_.stamp;
-            if (next_n_ < clock_.confirm) {
+            if (next_n_ < kConfirm) {
                 if (!same) return refuse(st_.other_source, "another source");
                 if (ahead) return refuse(st_.stamp_jump, "a stamp far after the last one");
                 return refuse(st_.stamp_regress, "a stamp far before the last one");
