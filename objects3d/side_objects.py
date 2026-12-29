@@ -31,7 +31,8 @@ DEFAULT = dict(
     gate=3.0,               # a mask farther than this from a track's predicted outline is not its mask
     near_gate=0.6,          # m, before a track has a box: distance between ground contacts
     poor=3.0,               # residual per degree of freedom above which one box does not explain the masks
-    min_frames=5, refit=5, min_pixels=12, max_range=9.0)
+    min_frames=5, refit=5, min_pixels=12, max_range=9.0,
+    contact_range=None)     # ground contact from masks up to this many times the track's nearest range only; None: from all
 
 
 def outlines(label, view):
@@ -492,7 +493,7 @@ class Tracker:
             if poor:
                 b = widen(b, t["obs"])
             sl, sw = b["l"] * math.sqrt(b["cov"][3, 3]), b["w"] * math.sqrt(b["cov"][4, 4])
-            res.append(dict(b, poor=poor, contact=contact_box(t["obs"]), tracks=t["ids"], frames=t["n"], sd_l=sl, sd_w=sw, l_seen=sl < 0.3 * max(b["l"], 0.3), w_seen=sw < 0.3 * max(b["w"], 0.3),
+            res.append(dict(b, poor=poor, contact=contact_box(t["obs"], o["contact_range"]), tracks=t["ids"], frames=t["n"], sd_l=sl, sd_w=sw, l_seen=sl < 0.3 * max(b["l"], 0.3), w_seen=sw < 0.3 * max(b["w"], 0.3),
                             yaw_seen=math.sqrt(b["cov"][2, 2]) < math.radians(15) and abs(b["l"] - b["w"]) > 0.1))
         return res
 
@@ -503,12 +504,15 @@ class Tracker:
         return sum((x["frame"], x["vi"]) in A for x in b) >= 3
 
 
-def contact_box(obs):
-    """Baseline: the box round the ground contacts of a track's masks, no fit of the outline"""
-    p = [x["ground"] for x in obs if len(x["ground"])]
+def contact_box(obs, within=None):
+    """The box round the ground contacts of a track's masks, no fit of the outline. within: see contact_range"""
+    p = [x for x in obs if len(x["ground"])]
     if not p:
         return None
-    p = np.concatenate(p)
+    if within is not None:
+        d = [math.hypot(*(np.median(x["ground"], 0) - x["pos"][:2])) for x in p]
+        p = [x for x, e in zip(p, d) if e <= within * min(d)]
+    p = np.concatenate([x["ground"] for x in p])
     m = np.median(p, 0)
     p = p[np.hypot(*(p - m).T) <= max(0.3, np.percentile(np.hypot(*(p - m).T), 90))]
     best = None
