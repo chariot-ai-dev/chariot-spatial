@@ -1,10 +1,22 @@
 // spr_map.cc — see spr_map.hh (HAND-OWNED).
 #include "terrain/spr_map.hh"
 
+#include <cmath>
 #include <limits>
 #include <utility>
 
 namespace ara::spr::terrain {
+
+namespace {
+// The number that a float of the wire stands for: the shortest decimal that rounds to it. 0.1f and -7.95f are up to
+// 0.2 um off, and the memory counts any overlap.
+double decimal(float f) {
+    double unit = 1;
+    for (int digits = 0; digits <= 7; ++digits, unit *= 10)
+        if (const double d = std::round(double(f) * unit) / unit; float(d) == f) return d;
+    return double(f);
+}
+}  // namespace
 
 Map::Map(std::vector<Cam> rig, Params params, size_t n_streams, frame::Pairer::Release release, uint64_t stale_ns, uint32_t pool_bytes)
     : rig_(std::move(rig)), params_(params), map_(std::make_unique<Memory>(rig_, params_)),
@@ -26,7 +38,7 @@ bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& p
     const auto& v = d.view;
     Frame f;
     f.width = v.width; f.height = v.height;
-    f.res = double(h.grid.resolution_m); f.ox = double(h.grid.origin_x_m); f.oy = double(h.grid.origin_y_m);
+    f.res = decimal(h.grid.resolution_m); f.ox = decimal(h.grid.origin_x_m); f.oy = decimal(h.grid.origin_y_m);
     f.observed = v.plane[1]; f.cls = v.plane[2]; f.class_conf = v.plane[3]; f.height_band = v.plane[4];
     f.elevation = reinterpret_cast<const int16_t*>(v.plane[5]); f.elevation_conf = v.plane[6];
     f.step = reinterpret_cast<const int8_t*>(v.plane[9]);

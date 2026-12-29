@@ -23,6 +23,8 @@ constexpr uint8_t kOccBands = 2 | 4 | 8;
 constexpr double kMaxCoord = 1e6, kMaxYaw = 1e4;   // a pose beyond these is absurd
 constexpr double kMaxExtent = 200.0;          // m, a frame's reach from base_link
 constexpr uint32_t kMaxSide = 1024;           // cells
+constexpr double kContact = 1e-9;             // m. Less overlap than this is a shared edge, less of a gap is none: it covers
+                                              //   the rounding of coordinates up to kMaxCoord, and nothing physical
 
 bool is_mover(int c) { return c == 9 || c == 10 || c == 11; }
 
@@ -447,7 +449,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     // part that this cell reaches; ground covers a part only when input cells that show nothing else cover it whole.
     std::vector<uint16_t> marked(NN, 0), open(NN, 0);
     const double turn = std::fabs(c) + std::fabs(s), pr = p_.res / PARTS;
-    const double reach = 0.5 * f.res * turn, lim_f = 0.5 * f.res + 0.5 * pr * turn - 1e-6, lim_m = 0.5 * pr + reach - 1e-6;
+    const double reach = 0.5 * f.res * turn, lim_f = 0.5 * f.res + 0.5 * pr * turn - kContact, lim_m = 0.5 * pr + reach - kContact;
     std::vector<uint8_t> clean(at.size(), 0);
     for (size_t i = 0; i < at.size(); ++i) {
         if (at[i] < 0) continue;
@@ -501,7 +503,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     // square): 0 none, 1 some, 2 all of it
     const double gx0 = f.ox - 0.5 * f.res, gy0 = f.oy - 0.5 * f.res;
     auto ground_under = [&](double X, double Y, double half, bool& over) {
-        const double dx = X - x0, dy = Y - y0, bx = c * dx + s * dy, by = -s * dx + c * dy, ext = half * turn - 1e-6;
+        const double dx = X - x0, dy = Y - y0, bx = c * dx + s * dy, by = -s * dx + c * dy, ext = half * turn - kContact;
         const long ax = long(std::floor((bx - ext - gx0) / f.res)), ex = long(std::floor((bx + ext - gx0) / f.res));
         const long ay = long(std::floor((by - ext - gy0) / f.res)), ey = long(std::floor((by + ext - gy0) / f.res));
         const long cx0 = std::max(ax, 0L), cy0 = std::max(ay, 0L), cx1 = std::min(ex, long(f.width) - 1), cy1 = std::min(ey, long(f.height) - 1);
@@ -896,23 +898,22 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
     for (size_t q = 0; q < N(); ++q) briefs[q] = brief(q, lim);
     // [D10] an output cell answers for all of its area: every part of a memory cell that it reaches
     const double turn = std::fabs(c) + std::fabs(s), hs = 0.5 * p_.res, ho = 0.5 * res, hp = hs / PARTS;
-    const double lim_o = ho + hs * turn - 1e-6, lim_s = hs + ho * turn - 1e-6;
-    const double lim_op = ho + hp * turn - 1e-6, lim_sp = hp + ho * turn - 1e-6;
-    const double ext = ho * turn - 1e-6;
+    const double lim_o = ho + hs * turn - kContact, lim_s = hs + ho * turn - kContact;
+    const double lim_op = ho + hp * turn - kContact, lim_sp = hp + ho * turn - kContact;
+    const double ext = ho * turn - kContact;
     // the parts' middles from their cell's middle, in the memory's and in the output's axes
-    float px[NP], py[NP], pu[NP], pv[NP];
+    double px[NP], py[NP], pu[NP], pv[NP];
     for (int b = 0; b < NP; ++b) {
         const double ex = (2 * (b % PARTS) + 1 - PARTS) * hp, ey = (2 * (b / PARTS) + 1 - PARTS) * hp;
-        px[b] = float(ex); py[b] = float(ey); pu[b] = float(c * ex + s * ey); pv[b] = float(-s * ex + c * ey);
+        px[b] = ex; py[b] = ey; pu[b] = c * ex + s * ey; pv[b] = -s * ex + c * ey;
     }
-    const float lsp = float(lim_sp), lop = float(lim_op);
     // which parts of a memory cell the output cell reaches, given the way from its middle to the memory cell's
     auto reached = [&](double dx, double dy) {
-        const float fx = float(dx), fy = float(dy), fu = float(c * dx + s * dy), fv = float(-s * dx + c * dy);
+        const double du = c * dx + s * dy, dv = -s * dx + c * dy;
         uint32_t mask = 0;
         for (int b = 0; b < NP; ++b)
-            mask |= uint32_t((std::fabs(fx + px[b]) < lsp) & (std::fabs(fy + py[b]) < lsp) & (std::fabs(fu + pu[b]) < lop) &
-                             (std::fabs(fv + pv[b]) < lop)) << b;
+            mask |= uint32_t((std::fabs(dx + px[b]) < lim_sp) & (std::fabs(dy + py[b]) < lim_sp) & (std::fabs(du + pu[b]) < lim_op) &
+                             (std::fabs(dv + pv[b]) < lim_op)) << b;
         return mask;
     };
     std::vector<size_t> cells;

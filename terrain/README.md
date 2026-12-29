@@ -9,6 +9,7 @@ The terrain memory: camera frames fused over time into a grid around the chair, 
 The memory divides each cell into 4 x 4 parts of 2.5 cm, on the odometry frame. The rest follows from the rule:
 
 - **Touching and covering.** An observation is somewhere in its input cell. A hazard or an unresolved view touches every part that this cell reaches. Ground counts for a part only when input cells that show nothing but ground cover it whole.
+- **The edge.** Any overlap touches, and any gap is uncovered. Only a shared edge is neither: an overlap or a gap of less than 1 nm counts as one, which is the rounding of the coordinates and nothing physical. The float numbers of the wire's grid are read as the decimals they stand for (0.1, -7.95), so that an aligned grid has shared edges.
 - **Direct ground** is a cell of the frame with POINTS above 0, a resolved ground class and the ground band occupied. A frame without the layer POINTS proves no ground, nor does a footprint splat (POINTS 0), nor points that lie overhead only (that is an unresolved view). Such frames and cells still **warn**: their hazards and unresolved views count like any other.
 - **Hazards** (kerb, drop, still obstacle, mover) stay on a part until ground has covered it 3 times, or 5 times when the hazard was seen again before it was cleared. Any hazard renews the warning, whatever its kind; the worst kind still valid is shown.
 - **An unresolved view** makes the parts it touches unknown. One covering ground observation clears it.

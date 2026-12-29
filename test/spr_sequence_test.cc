@@ -55,7 +55,7 @@ Poly clip(const Poly& p, double a, double b, double c) {
     }
     return o;
 }
-constexpr double SLIVER = 1e-6;             // m2: 10 cm x 10 um. The memory's own tolerance is 1 um
+constexpr double SLIVER = 1e-9;             // m2: 10 cm x 10 nm. The memory's own tolerance is 1 nm
 
 // What an input cell says, read from the contract (SPR.md) and terrain/README.md.
 enum Said : uint8_t { NIL, GROUND, OPEN, KERB, DROP, STILL, MOVER };

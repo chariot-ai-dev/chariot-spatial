@@ -334,6 +334,75 @@ void unknown_cells() {
     }
 }
 
+// Touching and covering at the edge itself. An overlap counts, and so does a gap; sharing an edge is neither. d: how far
+// something is moved over the edge, in m. On both axes, in the axes of the memory and turned by 90 and 45 degrees.
+void the_edge() {
+    const double moves[] = {0, 0.5e-6, -0.5e-6, 2e-6, -2e-6};
+    const auto patch = [](double x0, double y0) {
+        Scene f;
+        for (int j = -3; j <= 3; ++j) for (int i = -3; i <= 3; ++i) f.put(x0 + 0.1 * i, y0 + 0.1 * j, ground());
+        return f;
+    };
+    // the pose at which the middle of the input cell i lies at (X, Y)
+    const auto over = [](size_t i, double X, double Y, double yaw) {
+        const double x = O + double(i % N) * RES, y = O + double(i / N) * RES, c = std::cos(yaw), s = std::sin(yaw);
+        return t::Pose{X - c * x + s * y, Y - s * x - c * y, yaw};
+    };
+    const auto cell_at = [](double X, double Y, double yaw) { return idx(std::cos(yaw) * X + std::sin(yaw) * Y, -std::sin(yaw) * X + std::cos(yaw) * Y); };
+    for (double d : moves)
+        for (int ax = 0; ax < 2; ++ax)
+            for (double yaw : {0.0, PI / 2}) {
+                char what[96];
+                std::snprintf(what, sizeof what, "%+.1f um along %c, %g deg", d * 1e6, "xy"[ax], yaw * 180 / PI);
+                const double ux = ax ? 0 : 1, uy = ax ? 1 : 0, X = 1.05, Y = 0.25;      // the cell under test, in the odometry frame
+                const size_t i = cell_at(X, Y, yaw), wall = cell_at(X + 0.1 * ux, Y + 0.1 * uy, yaw);
+                const t::Pose at = over(i, X, Y, yaw), moved = over(i, X + d * ux, Y + d * uy, yaw), back = over(i, X - d * ux, Y - d * uy, yaw);
+                both(what, [&](Sys& s) {            // a wall beside it reaches over the edge
+                    s.put(Scene().set(i, ground()), at, 0); s.put(Scene().set(wall, hazard(5)), back, 0.1);
+                    SHOWS(s.at(at, 0.1), i, d > 0 ? 5 : 1);
+                });
+                both(what, [&](Sys& s) {            // the published cell reaches over the edge of the wall's
+                    s.put(patch(O + double(i % N) * RES, O + double(i / N) * RES).set(wall, hazard(5)), at, 0);
+                    SHOWS(s.at(moved, 0), i, d > 0 ? 5 : 1);
+                });
+                both(what, [&](Sys& s) {            // the only ground leaves a strip of it open
+                    s.put(Scene().set(i, ground()), moved, 0);
+                    SHOWS(s.at(at, 0), i, d == 0);
+                });
+            }
+    const double half = 0.05 * std::sqrt(2.0);
+    for (double d : moves) {
+        char what[96];
+        std::snprintf(what, sizeof what, "a corner %+.1f um over the edge", d * 1e6);
+        both(what, [&](Sys& s) {                    // of the published cell, over that of a wall in [1.1, 1.2)
+            s.put(patch(1.05, 0.25).put(1.15, 0.25, hazard(5)), {}, 0);
+            const size_t i = cell_at(1.1 - half, 0.25, PI / 4);
+            SHOWS(s.at(over(i, 1.1 - half + d, 0.25, PI / 4), 0.1), i, d > 0 ? 5 : 1);
+        });
+        both(what, [&](Sys& s) {                    // of a wall's input cell, over that of the published [1.0, 1.1)
+            s.put(patch(1.05, 0.25), {}, 0);
+            const size_t i = cell_at(1.1 + half, 0.25, PI / 4);
+            s.put(Scene().set(i, hazard(5)), over(i, 1.1 + half - d, 0.25, PI / 4), 0.15);
+            SHOWS(s.at({}, 0.3), A, d > 0 ? 5 : 1);
+        });
+    }
+    // rounding does not count: whole cells of floor around one wall, on aligned poses near and far, stay as they are
+    for (double far : {0.0, 300.0, -70000.0})
+        both("aligned poses", [&](Sys& s) {
+            s.put(patch(1.05, 0.25).put(1.15, 0.25, hazard(5)), {far, far, 0}, 0);
+            for (int k = 0; k < 30; ++k) {
+                const int dx = k % 7 - 3, dy = k % 5 - 2;
+                const t::Pose p{far + 0.1 * dx, far + 0.1 * dy, 0};
+                const Scene f = patch(1.05 - 0.1 * dx, 0.25 - 0.1 * dy).put(1.15 - 0.1 * dx, 0.25 - 0.1 * dy, hazard(5));
+                s.put(f, p, 0.1 * (k + 1));
+                const auto o = s.at({far, far, 0}, 0.1 * (k + 1) + 0.05);
+                int wrong = 0;
+                for (int j = -3; j <= 3; ++j) for (int i = -3; i <= 3; ++i) wrong += o.cls[idx(1.05 + 0.1 * i, 0.25 + 0.1 * j)] != (i == 1 && j == 0 ? 5 : 1);
+                CHECKF(wrong == 0, "%g m, frame %d: %d cells", far, k, wrong);
+            }
+        });
+}
+
 // The smaller points: a hazard seen again before it was cleared, and the step that names the class.
 void scores_and_steps() {
     both("wall, floor, floor, wall: five more", [](Sys& s) {
@@ -436,6 +505,7 @@ int main() {
     window_edge();
     bands_and_age();
     unknown_cells();
+    the_edge();
     scores_and_steps();
     transactions();
     cadence();
