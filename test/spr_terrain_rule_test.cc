@@ -108,6 +108,12 @@ void provenance() {
         Obs o = unresolved(); o.points = 0;
         u.put(one(AX, AY, o), {}, 0.8); SHOWS(u.at({}, 0.8), A, 0);
     }
+    both("the height of a splat makes no step", [](Sys& s) {
+        Obs o = ground(); o.points = 0; o.band = 3; o.elev = 50;    // it warns, and its height is nobody's measurement
+        s.put(one(AX, AY, ground()).put(1.15, AY, o), {}, 0);
+        const auto p = s.at({}, 0);
+        CHECKF(p.cls[A] == 1 && (p.step[A] == -128 || p.step[A] == 0), "class %d step %d", p.cls[A], p.step[A]);
+    });
     both("floor with the overhead band alone", [](Sys& s) {
         Obs above = ground(); above.band = 8; above.elev = NOEL;
         s.put(one(AX, AY, above), {}, 0); SHOWS(s.at({}, 0), A, 0);
@@ -295,6 +301,14 @@ void unknown_cells() {
         const auto o = m.publish({0.05, 0, 0});
         CHECK(unknown(o, A) && o.observed[A] == 0 && no_heights(o, A));
     }
+    {   // and the memory's own cells, for a reader of fused(): a smoothed height alone is no class
+        t::Memory m(kRig);
+        CHECK(m.update(one(AX, AY, ground()).frame(), {}, 0) == t::Update::ACCEPTED);
+        const auto F = m.fused(0);
+        int blank = 0, heights = 0;
+        for (size_t i = 0; i < F.cls.size(); ++i) if (!F.cls[i]) { ++blank; heights += std::isfinite(F.elev[i]) || std::isfinite(F.step[i]) || F.elev_conf[i] != 0; }
+        CHECKF(blank > 0 && heights == 0, "%d of %d unknown cells with a height", heights, blank);
+    }
     both("a floor of two ages beside what was never seen", [](Sys& s) {
         s.put(Scene().put(AX, AY, ground()).put(1.15, AY, ground()), {}, 0);
         s.put(one(1.15, AY, ground()), {}, 1);              // [1.1, 1.2) is new, [1.0, 1.1) is not
@@ -345,7 +359,7 @@ void unknown_cells() {
 // Touching and covering at the edge itself. An overlap counts, and so does a gap; sharing an edge is neither. d: how far
 // something is moved over the edge, in m. On both axes, in the axes of the memory and turned by 90 and 45 degrees.
 void the_edge() {
-    const double moves[] = {0, 0.5e-6, -0.5e-6, 2e-6, -2e-6};
+    const double moves[] = {0, 2e-8, -2e-8, 0.5e-6, -0.5e-6, 2e-6, -2e-6};
     const auto patch = [](double x0, double y0) {
         Scene f;
         for (int j = -3; j <= 3; ++j) for (int i = -3; i <= 3; ++i) f.put(x0 + 0.1 * i, y0 + 0.1 * j, ground());
@@ -361,7 +375,7 @@ void the_edge() {
         for (int ax = 0; ax < 2; ++ax)
             for (double yaw : {0.0, PI / 2}) {
                 char what[96];
-                std::snprintf(what, sizeof what, "%+.1f um along %c, %g deg", d * 1e6, "xy"[ax], yaw * 180 / PI);
+                std::snprintf(what, sizeof what, "%+.2f um along %c, %g deg", d * 1e6, "xy"[ax], yaw * 180 / PI);
                 const double ux = ax ? 0 : 1, uy = ax ? 1 : 0, X = 1.05, Y = 0.25;      // the cell under test, in the odometry frame
                 const size_t i = cell_at(X, Y, yaw), wall = cell_at(X + 0.1 * ux, Y + 0.1 * uy, yaw);
                 const t::Pose at = over(i, X, Y, yaw), moved = over(i, X + d * ux, Y + d * uy, yaw), back = over(i, X - d * ux, Y - d * uy, yaw);
@@ -381,7 +395,7 @@ void the_edge() {
     const double half = 0.05 * std::sqrt(2.0);
     for (double d : moves) {
         char what[96];
-        std::snprintf(what, sizeof what, "a corner %+.1f um over the edge", d * 1e6);
+        std::snprintf(what, sizeof what, "a corner %+.2f um over the edge", d * 1e6);
         both(what, [&](Sys& s) {                    // of the published cell, over that of a wall in [1.1, 1.2)
             s.put(patch(1.05, 0.25).put(1.15, 0.25, hazard(5)), {}, 0);
             const size_t i = cell_at(1.1 - half, 0.25, PI / 4);
