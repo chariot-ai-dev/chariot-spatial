@@ -483,6 +483,35 @@ void transactions() {
     }
 }
 
+// A wrong first stamp, then a sound stream from 1.1 s on, 10 Hz: however far ahead it was, at most six are refused.
+void recovery() {
+    int most = 0;
+    for (double wrong : {1.15, 1.2, 1.35, 1.5, 1.55, 1.599, 1.6, 1.601, 1.65, 1.7, 1.75, 1.8, 1.801, 1.85, 1.9, 2.0, 2.5, 4.0, 100.0, 1e6}) {
+        Chain c;
+        CHECK(c.send(one(AX, AY, hazard(5)), {}, wrong));
+        int refused = 0, again = 0; bool took = false;
+        for (int k = 0; k < 16; ++k) {
+            const bool ok = c.send(one(AX, AY, ground()), {}, 1.1 + 0.1 * k);
+            if (ok) took = true; else ++(took ? again : refused);
+        }
+        CHECKF(refused <= 6 && again == 0, "%g s: %d refused, %d later", wrong, refused, again);
+        CHECK(c.map.memory().last_stamp() < 4);
+        most = std::max(most, refused);
+    }
+    CHECK(most == 6);
+    {   // an old frame or two that arrive late start nothing while the stream lives, nor do near ones alone
+        Chain c;
+        for (int k = 0; k <= 10; ++k) CHECK(c.send(none, {}, 0.1 * k));
+        CHECK(!c.send(none, {}, 0.3) && !c.send(none, {}, 0.6));    // the first is far back, the second near and after it
+        CHECK(c.send(none, {}, 1.1));
+        CHECK(!c.send(none, {}, 0.7) && !c.send(none, {}, 0.8) && !c.send(none, {}, 0.9) && !c.send(none, {}, 1.0));
+        CHECK(c.send(none, {}, 1.2));
+        CHECK(c.map.stats().epochs == 1);
+        CHECK(!c.send(none, {}, 0.3) && !c.send(none, {}, 0.8) && !c.send(none, {}, 0.8));       // a repeated stamp does not follow
+        CHECK(c.map.stats().epochs == 1);
+    }
+}
+
 // One setting for the pairer and the memory: a slow producer's frames are all taken, and so is the next after a loss.
 void cadence() {
     for (double period : {0.02, 0.1, 0.6, 1.0}) {
@@ -508,6 +537,7 @@ int main() {
     the_edge();
     scores_and_steps();
     transactions();
+    recovery();
     cadence();
     return finish("spr_terrain_rule_test");
 }

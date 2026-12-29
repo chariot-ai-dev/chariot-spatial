@@ -311,11 +311,12 @@ void Pairer::take(const Header& h, const std::vector<Part>& parts, uint64_t now,
         if (same && follows(at.stamp, last_.stamp)) {
             step = Step::NEXT;
             next_n_ = 0;                        // the old stream lives: whatever else was seen is not confirmed
-        } else if (same && at.stamp <= last_.stamp && last_.stamp - at.stamp <= max_step_ns_) {
-            next_n_ = 0;
+        } else if (const bool goes_on = next_n_ > 0 && at.source == next_.source && follows(at.stamp, next_.stamp);
+                   same && !goes_on && at.stamp <= last_.stamp && last_.stamp - at.stamp <= max_step_ns_) {
+            next_n_ = 0;                        // alone it confirms nothing: the clock will pass it
             return refuse(st_.stamp_regress, "a stamp not after the last one");
         } else {
-            next_n_ = next_n_ > 0 && at.source == next_.source && follows(at.stamp, next_.stamp) ? next_n_ + 1 : 1;
+            next_n_ = goes_on ? next_n_ + 1 : 1;
             next_ = at;
             const bool ahead = same && at.stamp > last_.stamp;
             if (next_n_ < kConfirm) {

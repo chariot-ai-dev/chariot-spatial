@@ -136,8 +136,8 @@ struct Delivery {
 
 // One Pairer serves one consumer. Every complete frame goes through check_frame, then its stamp is compared with the
 // last one the consumer TOOK, on the stream's own clock (it may be simulated: never with now_ns). Same source and at
-// most 5 periods later: delivered. At most 5 periods earlier, or equal: refused, the clock will pass it. Anything
-// else, further ahead, further back or another source, is not believed until kConfirm frames in a row follow each
+// most 5 periods later: delivered. At most 5 periods earlier, or equal: refused, the clock will pass it, unless it
+// goes on from a frame that was already not believed. Anything else, further ahead, further back or another source, is not believed until kConfirm frames in a row follow each
 // other in that way; until then the old stream goes on. The confirming frame is delivered as RESUMED or NEW_EPOCH.
 // So after one wrong frame the sound ones pass again:
 //   - at once, when the wrong one was refused (broken, or its stamp more than 5 periods off, or another source);
