@@ -10,8 +10,7 @@
 // obstacle's ray ends at its band top). Forgetting by time AND distance (§6), movers within ~1 s. KERB from the FUSED
 // elevation (§8). Seen objects: 8-connected patches of fused static obstacle cells (§7).
 //
-// Arrays are row-major [y][x] (SPR order: i = iy * size + ix). np.roll's wrap-around at the window border is kept
-// (the kerb rule and the step), so the two agree cell for cell.
+// Arrays are row-major [y][x] (SPR order: i = iy * size + ix). Nothing is compared across the window's border.
 #pragma once
 
 #include <cstdint>

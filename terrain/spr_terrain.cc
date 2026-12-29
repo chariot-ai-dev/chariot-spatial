@@ -288,10 +288,10 @@ std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::v
     std::vector<double> e(NN);
     for (size_t i = 0; i < NN; ++i) e[i] = ground[i] ? elev[i] : kNaN;
     for (int axis = 0; axis < 2; ++axis) {
-        // sh(a, k)[i] = a[i + k] along the axis, wrapped (np.roll(a, -k))
+        // a[i + k] along the axis; [D6] beyond the window's border there is nothing to compare with
         auto at = [&](const std::vector<double>& a, int y, int x, int k) {
-            if (axis == 0) y = ((y + k) % n + n) % n; else x = ((x + k) % n + n) % n;
-            return a[size_t(y) * n + x];
+            (axis == 0 ? y : x) += k;
+            return y < 0 || x < 0 || y >= n || x >= n ? kNaN : a[size_t(y) * n + x];
         };
         std::vector<uint8_t> edge(NN, 0);
         for (int y = 0; y < n; ++y)
@@ -312,7 +312,7 @@ std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::v
             for (int x = 0; x < n; ++x) {
                 if (!edge[size_t(y) * n + x]) continue;
                 kerb[size_t(y) * n + x] = 1;
-                const int yy = axis == 0 ? (y + 1) % n : y, xx = axis == 1 ? (x + 1) % n : x;   // both cells at the step
+                const int yy = axis == 0 ? y + 1 : y, xx = axis == 1 ? x + 1 : x;   // both cells at the step
                 kerb[size_t(yy) * n + xx] = 1;
             }
     }
@@ -432,19 +432,21 @@ Out Memory::publish(const Pose& pose, double res, int size) const {
             if (std::isfinite(F.sigma[j])) o.sigma[i] = uint8_t(std::min(std::max(round_half_even(F.sigma[j] * 100), 0.0), 254.0));
             if (std::isfinite(F.age[j])) o.age[i] = uint8_t(std::min(std::max(round_half_even(F.age[j] * 10), 0.0), 255.0));
         }
-    // step: the neighbour (of 4) with the largest |difference| (np.roll: nb[y][x] = e[y - d0][x - d1], wrapped)
-    const int D[4][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}};
+    // step: the neighbour (of 4) with the largest |difference|
+    const int D[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
     for (int y = 0; y < size; ++y)
         for (int x = 0; x < size; ++x) {
             const size_t i = size_t(y) * size + x;
-            const double e = o.elevation[i] == -32768 ? kNaN : double(o.elevation[i]);
             double st = kNaN;
-            for (const auto& d : D) {
-                const int yy = ((y - d[0]) % size + size) % size, xx = ((x - d[1]) % size + size) % size;
-                const int16_t nv = o.elevation[size_t(yy) * size + xx];
-                const double dd = (nv == -32768 ? kNaN : double(nv)) - e;
-                if (std::isnan(st) || std::fabs(dd) > std::fabs(st)) st = dd;
-            }
+            if (o.elevation[i] != -32768)
+                for (const auto& d : D) {
+                    const int yy = y + d[0], xx = x + d[1];
+                    if (yy < 0 || xx < 0 || yy >= size || xx >= size) continue;   // [D6]
+                    const int16_t nv = o.elevation[size_t(yy) * size + xx];
+                    if (nv == -32768) continue;
+                    const double dd = double(nv) - o.elevation[i];
+                    if (std::isnan(st) || std::fabs(dd) > std::fabs(st)) st = dd;
+                }
             if (std::isfinite(st)) o.step[i] = int8_t(std::min(std::max(st, -127.0), 127.0));
         }
     return o;

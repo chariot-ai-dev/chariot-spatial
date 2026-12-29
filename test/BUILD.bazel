@@ -16,7 +16,7 @@ cc_test(name = "spr_terrain_test", srcs = ["spr_terrain_test.cc"], copts = COPTS
         copts = COPTS + ["-Wall", "-Wextra"],
         deps = ["//terrain:spr_terrain"],
     )
-    for name in ["spr_terrain_admission_test"]
+    for name in ["spr_terrain_geometry_test", "spr_terrain_admission_test"]
 ]
 
 # VT-02 (CH-VV-001): producer fixture against the consuming library, one incompatible condition per case.
