@@ -2,7 +2,9 @@
 
 Unit and contract tests. All but `spr_compat_test`, `spr_range_test`, `spr_frame_test` and `spr_vt02_test` cover the terrain memory (`terrain/README.md`); `spr_malformed_test` and `spr_sequence_test` cover the pairer too.
 
-`spr_sequence_test` runs random drives against exact truth: hazards of every class, partial views, moves and turns of less than a cell, dropped and corrupted frames. Its header states what must hold. The default is 40 sequences from seed 1. More by hand, for example 5000 from seed 1000:
+`spr_terrain_rule_test` holds the traces that once showed floor where a warning or "unknown" was owed. Each runs on the memory and on the integration.
+
+`spr_sequence_test` runs random drives through the integration, against an oracle of its own: exact polygons of what each input cell said, cut and replayed for the cells that are checked. Its header states the world and what must hold. The default is 24 sequences from seed 1. More by hand, for example 5000 from seed 1000:
 
 ```sh
 bazel run -c opt //test:spr_sequence_test -- 5000 1000

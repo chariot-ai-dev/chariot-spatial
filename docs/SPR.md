@@ -183,8 +183,9 @@ elevation, every other cell stays the perception's (`truth::merge_hybrid`). The 
 
 THE TERRAIN MEMORY (SprTerrain; metis-worlds design/TERRAIN-MEMORY.md v2; `terrain/spr_terrain.hh`, a C++ port of the
 numpy reference semantic_world/terrain.py). Since 2026-12-29 the direct evidence of each cell stands beside the smoothed
-map and wins over it, on 2.5 cm parts of the cell: `terrain/README.md` lists every rule that leaves the reference, how to
-read a fused cell, and what the 10 cm grid does to a doorway.
+map and decides what is clear, on 2.5 cm parts of the cell: a fused cell is FLOOR or RAMP only if every part of it has
+direct ground newer than every hazard, unresolved view or expiry there. `terrain/README.md` has the rule, how to read a
+fused cell (class 0 is unknown, whatever `observed` says) and every rule that leaves the reference.
 It fuses the perception's frames (SprFrameFeed + the chunk from spr_truth.frame / spr_replayer.replay /
 spr_meteor.grid) over time on the odometry frame. Odometry = contracts EgoState matched on `sim_ns` to the frame's
 stamp (one clock in the SIL), interpolated; `base_dx` = base_link ahead of EgoState's point (the chair: 1.386 m, the
@@ -192,8 +193,9 @@ rear axle -> the actor origin). Per input frame the FUSED grid goes out as its o
 = the SprFrameHeader + in_seq, kerb_cells, objects, update_ms, odometer_m; a separate feed so SprFrameFeed's pairers
 never see it) + RDS `spr_terrain.fused`, layers observed, class, class_conf, height_band, elevation, elevation_conf,
 step, 17 `elev_sigma` (u8 cm, the fused sigma incl. the mono bias floor, 255 none), 18 `age` (u8 0.1 s since a
-frame DIRECTLY saw what the cell says; evidence expires at 20 s, so 255 = inferred from neighbours, or never). On the
-fused grid `observed` counts frames as §2.2 defines it: 0 = directly seen in this frame, 254 = inferred only. KERB there
+frame DIRECTLY saw what the cell says, of a clear cell the oldest ground in it; evidence expires at 20 s, so 255 = inferred
+from neighbours, or never). On the fused grid `observed` counts frames as §2.2 defines it: 0 = directly seen in this
+frame, 254 = inferred only. KERB there
 is a KERB the producer saw, a raw height step in one frame, or a step in the fused elevation (above max(0.10 m, 2 sigma,
 the bias floor) with consistent floor on both sides). The car does not start it. test/rig_replay.sh `TERRAIN=1`: the node on
 a rig replay (wc_m0_1_box: 199 / 199 frames fused, odometer 4.2 m, 23 ms a frame on truth frames).
