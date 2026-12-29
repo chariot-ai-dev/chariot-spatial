@@ -198,7 +198,7 @@ never see it) + RDS `spr_terrain.fused`, layers observed, class, class_conf, hei
 step, 17 `elev_sigma` (u8 cm, the fused sigma incl. the mono bias floor, 255 none), 18 `age` (u8 0.1 s since a
 frame DIRECTLY saw what the cell says, of a clear cell the oldest ground in it; evidence expires at 20 s, so 255 = inferred
 from neighbours, or never). On the fused grid `observed` counts frames as §2.2 defines it: 0 = directly seen in this
-frame, 254 = inferred only. KERB there
+frame, 254 = inferred only. A cell of class 0 carries no elevation and no step, whatever `observed` says. KERB there
 is a KERB the producer saw, a raw height step in one frame, or a step in the fused elevation (above max(0.10 m, 2 sigma,
 the bias floor) with consistent floor on both sides). The car does not start it. test/rig_replay.sh `TERRAIN=1`: the node on
 a rig replay (wc_m0_1_box: 199 / 199 frames fused, odometer 4.2 m, 23 ms a frame on truth frames).

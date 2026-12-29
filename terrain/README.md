@@ -14,7 +14,7 @@ The memory divides each cell into 4 x 4 parts of 2.5 cm, on the odometry frame. 
 - **An unresolved view** makes the parts it touches unknown. One covering ground observation clears it.
 - **Expiry** (2 s for a mover, 20 s or 10 m for the rest, ground too) leaves the parts unknown, never the floor of before. It holds in `update` and, through `now`, in every `publish` and `objects` of a stream that stopped.
 - **Publishing** asks all parts that the area of the output cell reaches, at any pose and resolution. Class, height bands and age are those of the parts reached.
-- **Inferred ground is no ground.** A cell that only its neighbours' kernels fill can be a warning, or unknown with a guessed height, never FLOOR.
+- **Inferred ground is no ground.** A cell that only its neighbours' kernels fill can be a warning, or unknown, never FLOOR. What a hazard gave its neighbours expires with it.
 - **The window.** The memory keeps 5 cells more than it publishes on each side. What leaves that border is forgotten and comes back as unknown. So a hazard stays known while it is within 8 m of the chair **along the odometry axes**. The corners of a turned output grid lie beyond that and are unknown.
 
 Beside this *direct evidence* stands the **smoothed map**, a port of the numpy reference (metis-worlds `semantic_world/terrain.py` b9f4688): heights, occupancy per height band and class votes, spread over each point's footprint and forgotten with time and distance. It gives heights, kerbs between heights, FLOOR or RAMP for a clear cell, and warnings where nothing direct is known. It never clears anything, and a kerb between heights turns a clear cell into KERB.
@@ -27,12 +27,14 @@ Existing SPR layers carry all of it.
 |---|---|---|---|
 | a hazard stands on a part of it | frames since it was last seen under this cell, 0 to 253 | 0.1 s since then, at most 200 (20 s) | the hazard and its own confidence |
 | clear: the rule holds | frames since the **oldest** ground in the memory's cells under it | 0.1 s since then | FLOOR or RAMP, the votes' confidence |
-| seen, but not all of it, or not resolved: **unknown** | frames since the last look, 0 to 253 | 0.1 s since then | 0, 0 |
+| seen, but not all of it, or not resolved: **unknown** | frames since the last look at one of the parts it reaches, 0 to 253 | 0.1 s since then | 0, 0 |
 | a warning **inferred** from its neighbours only | 254 | 255 | the smoothed map's |
 | only its height is inferred: **unknown** | 254 | 255 | 0, 0 |
 | never seen, or expired: **unknown** | 255 | 255 | 0, 0 |
 
-- **Read CLASS for whether something is known, not OBSERVED.** OBSERVED 0 with class 0 is a cell just looked at and not known.
+- **Read CLASS for whether something is known, not OBSERVED.** OBSERVED 0 with class 0 is a cell just looked at, at least in part, and not known.
+- An unknown cell has no height, no sigma and no step, and ELEVATION_CONF 0. A height belongs to a memory cell and says nothing for an area that was not seen whole. Its neighbours' STEP has counted it.
+- **Read STEP beside CLASS.** A cell can be FLOOR and carry a STEP of any size: SPR.md 2.2 shows a hole as STEP below 0, whatever the class. A step that one frame measured between two ground cells is a KERB or STAIRS_OR_DROP here (D5). One between two frames, or one that only the producer's STEP names, stays a number.
 - ELEVATION_CONF is 255 for a height measured now, halves every 10 s and every 5 m, and is 0 when the height is only inferred or no step is known.
 - STEP is the larger of the raw step between neighbouring heights of one frame and the step in the smoothed heights. The most severe step at a cell names both its class and its STEP.
 - Read CLASS and HEIGHT_BAND together: floor under an overhang is class FLOOR with the overhang bit.
@@ -61,7 +63,7 @@ Each rule is marked in `spr_terrain.cc`. The tests are in `test/`: *rule*, *evid
 | D1 | The rule above. A static band occupied over a ground class is an obstacle. An obstacle without a band occupies the low one. A height or step older than the hazard or the unresolved view is not shown with it. | After 8 floor frames a person read as floor for 2 frames, a wall for 3; an expired hazard left the floor of before | rule; evidence: `appears`, `objects_appear`, `unresolved_over_floor`, `clearing`, `mixed_hazards`; sequence |
 | D2 | OBSERVED, AGE and ELEVATION_CONF come from direct observations. A neighbour's kernel refreshes none of them, and gives no ground. | A cell never seen came out as fresh floor | evidence: `inferred`; sequence |
 | D3 | One frame is one piece of evidence: per cell and band it adds at most 0.85 and takes at most 0.4, however many points and rays meet there. Nothing is taken from a cell that directly shows a hazard. A cell that directly shows ground takes no occupancy from its neighbours. An unresolved point clears nothing on its ray. | Every 5 cm of every ray counted, so one frame could undo many | evidence: `one_vote_a_frame` |
-| D4 | Evidence not seen again expires after 20 s or 10 m, a mover after 2 s. Each kind of hazard expires on its own, and takes the smoothed map of its cell with it. A height expires on its own. | Old heights came back with age 0; a stopped stream never aged | rule: `expiry`; evidence: `expires`, `mixed_hazards`; sequence |
+| D4 | Evidence not seen again expires after 20 s or 10 m, a mover after 2 s. Each kind of hazard expires on its own, and takes the smoothed map of its cell with it, and what it gave its neighbours. A height expires on its own. | Old heights came back with age 0; a stopped stream never aged | rule: `expiry`; evidence: `expires`, `mixed_hazards`; sequence |
 | D5 | Heights more than 6 cm (and 2 sigma) apart are not averaged. A direct height that contradicts the mean replaces it. The raw step is kept. A step of 10 cm (and 3 sigma, and the bias) between two ground cells of one frame is a KERB, above 35 cm STAIRS_OR_DROP. Of two steps at a cell the greater names it. | A 15 cm kerb at 5 m became 6 cm, and its cells floor | evidence: `kerbs`; rule: `scores_and_steps` |
 | D6 | Nothing is compared across the window's border. The reference wraps (`np.roll`). | Floors 16 m apart made a kerb | geometry: `the_border_is_the_end` |
 | D7 | `update` refuses, and leaves the map untouched: a stamp or pose that is not finite, a repeated or earlier stamp, one more than 20 periods ahead (unless `resume()` was called just before), a pose further than 4 m/s and 6 rad/s explain, another stream, or a frame without its required planes. It says which, and counts them. `relocated()` is true after three `POSE_JUMP` in a row that agree with each other; any other refusal between them breaks the run, also that of a frame which would have started a new epoch. `publish` shows nothing for a pose that far from the last frame's, or a `now` before it. | Any of these could refresh or move old evidence, or lock out every later frame | admission; sequence |

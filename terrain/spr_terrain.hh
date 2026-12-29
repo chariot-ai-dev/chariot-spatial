@@ -124,6 +124,7 @@ struct Out {
     // cls FLOOR or RAMP: the rule above holds for the whole cell. observed, age (0.1 s, at most 254): since the OLDEST
     // ground in the memory's cells under it. Of a warning: since the newest sight of it under this cell. 254 and 255: inferred.
     std::vector<uint8_t> observed, cls, class_conf, height_band, sigma, age;   // sigma cm (255)
+    // Of an unknown cell (cls 0): since the newest look at one of the parts it reaches; it has no height and no step.
     std::vector<uint8_t> elevation_conf;    // 0: the height is unknown or only inferred, or no step is known
     std::vector<int16_t> elevation;         // cm, -32768
     std::vector<int8_t> step;               // cm, -128
@@ -157,7 +158,8 @@ public:
     // finite: the clocks do not agree, and nothing is known.
     Fused fused() const { return fused(t_); }
     Fused fused(double now) const;
-    // An invalid pose, resolution or size, or an incompatible `now`, gives a grid with every cell unknown.
+    // res and size: 0 is the default. An invalid pose, resolution or size, or an incompatible `now`, gives a grid with
+    // every cell unknown.
     Out publish(const Pose& pose, double res = 0, int size = 0) const { return publish(pose, res, size, t_); }
     Out publish(const Pose& pose, double res, int size, double now) const;
     // Still obstacles in the low or body band, at the time `now` as in publish().
@@ -190,6 +192,7 @@ private:
         Seen height, height_any;            // a direct height; any height, a neighbour's too
         Seen step;
         float step_m = 0;
+        Seen warned[2];                     // the last hazard that reached it, a neighbour's too: [still, moving]
     };
     static constexpr int PARTS = 4, NP = PARTS * PARTS;     // the parts of a cell; bit 4 * iy + ix
     // A part without a standing hazard: the frame that last covered it with ground (CLEAR), or touched it with something
@@ -228,6 +231,7 @@ private:
     Limits limits(double now) const;
     const Seen& at_frame(uint32_t f) const { return frames_[f - first_frame_]; }
     Brief brief(size_t q, const Limits& lim) const;
+    uint32_t newest(size_t q, uint32_t mask, const Limits& lim) const;
     void look(size_t q, uint32_t mask, const Brief& o, const Limits& lim, double far, Sum& s) const;
     bool expired_in(size_t q, const Limits& lim) const;
     Smooth smooth(double now, const Limits& lim) const;

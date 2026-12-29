@@ -264,7 +264,7 @@ void inferred() {
     CHECK(o.observed[P] == 0 && o.age[P] == 0 && o.elevation_conf[P] == 255);
     CHECKF(o.cls[Q] == 0 && o.class_conf[Q] == 0 && o.observed[Q] == t::kInferred && o.age[Q] == 255 && o.elevation_conf[Q] == 0,
            "a neighbour's floor is no floor here: class %d observed %d age %d", o.cls[Q], o.observed[Q], o.age[Q]);
-    CHECK(o.elevation[Q] == 0);                     // only its height is guessed
+    CHECK(o.elevation[Q] == NOEL && o.step[Q] == -128);     // nor is the height that its neighbour gives it
     {   // a neighbour's wall is a warning
         Run w; const auto v = w.step(Scene().set(P, hazard(5)));
         CHECK(v.cls[Q] == 5 && v.observed[Q] == t::kInferred && v.age[Q] == 255 && (v.height_band[Q] & 6));

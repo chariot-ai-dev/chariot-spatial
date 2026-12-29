@@ -244,6 +244,16 @@ Memory::Brief Memory::brief(size_t q, const Limits& lim) const {
     return o;
 }
 
+// The newest look at one of the parts in `mask` of cell q that found ground or something unresolved; 0: none.
+uint32_t Memory::newest(size_t q, uint32_t mask, const Limits& lim) const {
+    uint32_t f = 0;
+    for (int b = 0; b < NP; ++b) {
+        const uint32_t p = parts_[q][size_t(b)];
+        if ((mask >> b & 1) && (p & 3) != NOTHING && p >> 3 >= lim.still) f = std::max(f, p >> 3);
+    }
+    return f;
+}
+
 // What the direct evidence says of the parts in `mask` of cell q, added to what it says of the rest of the area.
 void Memory::look(size_t q, uint32_t mask, const Brief& o, const Limits& lim, double far, Sum& s) const {
     if (mask & o.known) s.newest = std::max(s.newest, o.newest);
@@ -575,6 +585,7 @@ Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             t_seen_[ci] = std::max(t_seen_[ci], t);
             d_seen_[ci] = std::max(d_seen_[ci], odo_);
             alpha_[size_t(m.cls) * NN + ci] += kk * m.conf;
+            if (veto_of(m.cls)) cells_[ci].warned[is_mover(m.cls)] = {t, odo_};
             if (m.has_e) {
                 Cell& e = cells_[ci];
                 if (std::isnan(ref_e[ci])) {
@@ -703,12 +714,15 @@ Memory::Smooth Memory::smooth(double now, const Limits& lim) const {
             m.elev[i] = pm_[i] / prec_[i];
             m.sigma[i] = std::sqrt(1.0 / prec_[i] + b2[i]);
         }
+        // [D4] what a neighbour's sight gave expires with it
+        const bool counts[2] = {fresh(e.warned[0], now, p_.expire_s), fresh(e.warned[1], now, p_.mover_expire_s)};
         double tot = 0, best = -kInf, worst = 0;
         int cls = 0, obst = RAMP + 1;
         double a[kClasses];
         for (int k = 0; k < kClasses; ++k) {
             a[k] = alpha_[size_t(k) * NN + i];
-            if (is_mover(k)) a[k] = p_.alpha0 + (a[k] - p_.alpha0) * lam_m;
+            if (veto_of(k) && !counts[is_mover(k)]) a[k] = p_.alpha0;
+            else if (is_mover(k)) a[k] = p_.alpha0 + (a[k] - p_.alpha0) * lam_m;
             tot += a[k];
             if (a[k] > best) { best = a[k]; cls = k; }
             if (k > RAMP && a[k] > worst) { worst = a[k]; obst = k; }
@@ -716,7 +730,7 @@ Memory::Smooth Memory::smooth(double now, const Limits& lim) const {
         bool occ[3];
         uint8_t bands = 0;
         for (size_t b = 0; b < 3; ++b) {
-            occ[b] = L_[b * NN + i] * lam > p_.occ_thresh || Lm_[b * NN + i] * lam_m > p_.occ_thresh;
+            occ[b] = (counts[0] && L_[b * NN + i] * lam > p_.occ_thresh) || (counts[1] && Lm_[b * NN + i] * lam_m > p_.occ_thresh);
             if (occ[b]) bands |= kBandBits[b];
         }
         m.ground_cls[i] = a[RAMP] > a[FLOOR] ? RAMP : FLOOR;
@@ -795,6 +809,7 @@ Fused Memory::fused(double now) const {
         F.seen[i] = 1; F.cls[i] = o.cls; F.bands[i] = o.bands; F.conf[i] = o.conf; F.veto[i] = o.veto;
         F.observed[i] = o.observed; F.age[i] = o.age;
         if (o.observed != kInferred && o.observed < frames_.size()) F.dist_since[i] = odo_ - at_frame(frame_ - o.observed).d;
+        if (!o.cls) continue;               // [D2] an unknown cell has no height and no step
         const Cell& e = cells_[i];
         // [D1] a height from before a hazard or an unresolved view in this cell does not describe it
         const double since = b.bad ? at_frame(b.bad).t : -kInf;
@@ -860,8 +875,9 @@ std::vector<Object> Memory::objects(int min_cells, double now) const {
 }
 
 Out Memory::publish(const Pose& pose, double res, int size, double now) const {
-    res = std::isfinite(res) && res > 0 ? res : p_.res;
-    size = size > 0 ? std::min(size, int(kMaxSide)) : p_.size;
+    const bool sound = std::isfinite(res) && res >= 0 && size >= 0 && size <= int(kMaxSide);
+    if (!(std::isfinite(res) && res > 0)) res = p_.res;
+    if (size <= 0 || size > int(kMaxSide)) size = p_.size;
     const long n = n_;
     const size_t M = size_t(size) * size_t(size);
     Out o;
@@ -870,7 +886,7 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
     o.sigma.assign(M, 255); o.age.assign(M, 255); o.elevation.assign(M, int16_t(-32768)); o.step.assign(M, int8_t(-128));
     o.elevation_conf.assign(M, 0);
     // [D7] a pose the memory cannot place, or one that jumped since the last frame, shows nothing
-    if (!ready(now) || !pose_ok(pose) || !(size * res <= 2 * kMaxExtent)) return o;
+    if (!sound || !ready(now) || !pose_ok(pose) || !(size * res <= 2 * kMaxExtent)) return o;
     if (jumped(pose, now - t_)) return o;
     const Limits lim = limits(now);
     const Smooth sm = smooth(now, lim);
@@ -890,6 +906,15 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
         px[b] = float(ex); py[b] = float(ey); pu[b] = float(c * ex + s * ey); pv[b] = float(-s * ex + c * ey);
     }
     const float lsp = float(lim_sp), lop = float(lim_op);
+    // which parts of a memory cell the output cell reaches, given the way from its middle to the memory cell's
+    auto reached = [&](double dx, double dy) {
+        const float fx = float(dx), fy = float(dy), fu = float(c * dx + s * dy), fv = float(-s * dx + c * dy);
+        uint32_t mask = 0;
+        for (int b = 0; b < NP; ++b)
+            mask |= uint32_t((std::fabs(fx + px[b]) < lsp) & (std::fabs(fy + py[b]) < lsp) & (std::fabs(fu + pu[b]) < lop) &
+                             (std::fabs(fv + pv[b]) < lop)) << b;
+        return mask;
+    };
     std::vector<size_t> cells;
     std::vector<double> step_raw(M, kNaN);
     for (int iy = 0; iy < size; ++iy)
@@ -912,14 +937,17 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
                     // most cells need no look at their parts: nothing is known of them, or all of them are clear
                     if (slot_of_[q] < 0 && (!o_q.known || (o_q.clear == 0xffff && (!o_q.over || o_q.over == 0xffff)))) { look(q, 0xffff, o_q, lim, 0.0, sum); continue; }
                     if (slot_of_[q] < 0 && !sum.clear && o_q.newest <= sum.newest) continue;    // it can add nothing
-                    const float fx = float(dx), fy = float(dy), fu = float(c * dx + s * dy), fv = float(-s * dx + c * dy);
-                    uint32_t mask = 0;
-                    for (int b = 0; b < NP; ++b)
-                        mask |= uint32_t((std::fabs(fx + px[b]) < lsp) & (std::fabs(fy + py[b]) < lsp) & (std::fabs(fu + pu[b]) < lop) &
-                                         (std::fabs(fv + pv[b]) < lop)) << b;
-                    look(q, mask, o_q, lim, std::hypot(dx, dy), sum);
+                    look(q, reached(dx, dy), o_q, lim, std::hypot(dx, dy), sum);
                 }
             if (cells.empty()) continue;
+            if (!sum.veto && !sum.clear && sum.newest) {    // unknown: when was a part that it reaches last looked at?
+                sum.newest = 0;
+                for (size_t q : cells) {
+                    if (briefs[q].newest <= sum.newest) continue;
+                    const double dx = (double(org_x_ + long(q) % n) + 0.5) * p_.res - X, dy = (double(org_y_ + long(q) / n) + 0.5) * p_.res - Y;
+                    sum.newest = std::max(sum.newest, newest(q, reached(dx, dy), lim));
+                }
+            }
             const long gx = std::min(std::max(long(std::floor(X / p_.res)) - org_x_, 0L), n - 1), gy = std::min(std::max(long(std::floor(Y / p_.res)) - org_y_, 0L), n - 1);
             const Claim k = claim(sum, sm, cells.data(), int(cells.size()), size_t(gy * n + gx), now);
             if (k.observed == kNever) continue;
@@ -962,6 +990,10 @@ Out Memory::publish(const Pose& pose, double res, int size, double now) const {
             o.step[i] = int8_t(std::min(std::max(st, -127.0), 127.0));
             if (o.cls[i] == KERB && std::fabs(st) > 100 * p_.drop_min_m) o.cls[i] = DROP;     // [D5] the step it shows is one
         }
+    // [D2] an unknown cell has no height and no step: they are of a memory cell, and say nothing for the area. Its
+    // neighbours' steps have counted the height.
+    for (size_t i = 0; i < M; ++i)
+        if (o.cls[i] == 0) { o.elevation[i] = -32768; o.elevation_conf[i] = 0; o.step[i] = -128; o.sigma[i] = 255; }
     return o;
 }
 

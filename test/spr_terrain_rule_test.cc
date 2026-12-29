@@ -260,6 +260,80 @@ void bands_and_age() {
     });
 }
 
+// What an unknown cell says: nothing of heights and steps, and its freshness is that of the parts it reaches.
+bool no_heights(const t::Out& o, size_t i) { return o.elevation[i] == NOEL && o.elevation_conf[i] == 0 && o.step[i] == -128 && o.sigma[i] == 255; }
+void unknown_cells() {
+    both("ground on the other end of the cell", [](Sys& s) {
+        s.put(one(AX, AY, unresolved()), {}, 0);
+        s.put(one(0.95, AY, ground()), {0.04, 0, 0}, 1);    // to 1.04 m
+        const auto o = s.at(P6, 1);                         // A over [1.06, 1.16)
+        CHECKF(unknown(o, A) && o.observed[A] >= 1 && o.observed[A] < 254 && o.age[A] == 10, "class %d observed %d age %d", o.cls[A], o.observed[A], o.age[A]);
+        CHECK(o.observed[A] == 1 || o.observed[A] == 3);    // the integration confirms the gap with two frames
+        CHECK(s.at({}, 1).age[A] == 0);                     // the whole cell holds what was just seen
+    });
+    both("a fresh look at most of the cell", [](Sys& s) {
+        history(s); s.put(one(AX, AY, unresolved()), {}, 0.8);
+        s.put(Scene().put(0.85, AY, ground()).put(0.95, AY, ground()), {0.08, 0, 0}, 0.9);
+        const auto o = s.at({}, 0.9);
+        CHECK(unknown(o, A) && no_heights(o, A));
+        CHECK(!no_heights(o, A + 2));
+    });
+    {   // the slices of a cell, 2.5 cm each
+        t::Memory m(kRig);
+        CHECK(m.update(one(AX, AY, unresolved()).frame(), {}, 0) == t::Update::ACCEPTED);
+        CHECK(m.update(one(0.95, AY, ground()).frame(), {0.04, 0, 0}, 1) == t::Update::ACCEPTED);
+        const auto o = m.publish({}, 0.025, 160);
+        auto at = [&](double x, double y) { return size_t(std::lround((y - o.origin) / o.res)) * 160 + size_t(std::lround((x - o.origin) / o.res)); };
+        for (int k = 0; k < 4; ++k) {
+            const size_t i = at(1.0125 + 0.025 * k, 0.2625);
+            CHECKF(o.cls[i] == (k == 0) && o.observed[i] == (k > 0) && o.age[i] == (k > 0 ? 10 : 0), "slice %d: class %d observed %d age %d", k, o.cls[i], o.observed[i], o.age[i]);
+        }
+    }
+    {   // a cell of which one end is floor just seen, and the other was never seen: the published cell over the seam
+        t::Memory m(kRig);
+        CHECK(m.update(one(AX, AY, ground()).frame(), {}, 0) == t::Update::ACCEPTED);
+        const auto o = m.publish({0.05, 0, 0});
+        CHECK(unknown(o, A) && o.observed[A] == 0 && no_heights(o, A));
+    }
+    both("a floor of two ages beside what was never seen", [](Sys& s) {
+        s.put(Scene().put(AX, AY, ground()).put(1.15, AY, ground()), {}, 0);
+        s.put(one(1.15, AY, ground()), {}, 1);              // [1.1, 1.2) is new, [1.0, 1.1) is not
+        s.put(one(0.95, AY, ground()), {0.07, 0, 0}, 1.1);  // and [0.97, 1.07) is newer still
+        const auto o = s.at({0.03, 0.05, 0}, 1.1);          // A over [1.03, 1.13) x [0.25, 0.35): half of it never seen
+        CHECKF(unknown(o, A) && o.age[A] == 0, "age %d", o.age[A]);
+        const auto q = s.at({0.08, 0.05, 0}, 1.1);          // over [1.08, 1.18): it misses the newest
+        CHECKF(unknown(q, A) && q.age[A] == 1, "age %d", q.age[A]);
+    });
+    // what a neighbour guessed from a direct sight expires with it
+    both("an inferred person goes with the direct one", [](Sys& s) {
+        const size_t Q = idx(4.95, AY);
+        s.put(one(5.05, AY, hazard(9)), {}, 0);
+        CHECK(s.at({}, 1.99).cls[Q] == 9);
+        for (double t : {2.01, 5.0}) CHECKF(s.at({}, t).cls[Q] == 0, "%.2f s: %d", t, s.at({}, t).cls[Q]);
+        s.put(none, {}, 1.9); CHECK(s.at({}, 1.9).cls[Q] == 9);
+        s.put(none, {}, 2.1); s.put(none, {}, 3.0);
+        CHECK(s.at({}, 3.0).cls[Q] == 0);
+        s.put(one(5.05, AY, hazard(9)), {}, 3.1); CHECK(s.at({}, 3.1).cls[Q] == 9);
+    });
+    both("an inferred wall too", [](Sys& s) {
+        const size_t Q = idx(4.95, AY);
+        for (int k = 0; k < 8; ++k) s.put(one(5.05, AY, hazard(5)), {}, 0.1 * k);
+        s.put(one(4.85, AY, ground()), {}, 10);             // its kernel keeps the neighbour's cell alive
+        CHECK(s.at({}, 20.69).cls[Q] == 5);
+        CHECK(s.at({}, 20.71).cls[Q] == 0);
+        s.put(none, {}, 20.8); CHECK(s.at({}, 20.8).cls[Q] == 0);
+    });
+    {   // an invalid resolution or size shows nothing; only 0 stands for the default
+        t::Memory m(kRig);
+        CHECK(m.update(strip().frame(), {}, 0) == t::Update::ACCEPTED);
+        const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+        auto empty = [](const t::Out& o) { return o.cls.size() == size_t(o.size) * size_t(o.size) && std::all_of(o.observed.begin(), o.observed.end(), [](uint8_t v) { return v == 255; }); };
+        for (double res : {-1.0, -0.1, nan, inf, -inf}) CHECKF(empty(m.publish({}, res)), "resolution %g", res);
+        CHECK(empty(m.publish({}, 0, -1)) && empty(m.publish({}, 0, 2000)));
+        CHECK(m.publish({}, 0).cls[A] == 1 && m.publish({}, 0.1, 160).cls[A] == 1);
+    }
+}
+
 // The smaller points: a hazard seen again before it was cleared, and the step that names the class.
 void scores_and_steps() {
     both("wall, floor, floor, wall: five more", [](Sys& s) {
@@ -361,6 +435,7 @@ int main() {
     unresolved_views();
     window_edge();
     bands_and_age();
+    unknown_cells();
     scores_and_steps();
     transactions();
     cadence();

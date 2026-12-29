@@ -204,6 +204,7 @@ void random_frames() {
                 sound &= never || o.elevation[i] != NOEL || o.elevation_conf[i] == 0;
                 sound &= never || o.cls[i] != 0 || o.class_conf[i] == 0;
                 sound &= never || o.height_band[i] != 0;
+                sound &= o.cls[i] != 0 || (o.elevation[i] == NOEL && o.elevation_conf[i] == 0 && o.step[i] == -128 && o.sigma[i] == 255);
             }
             CHECKF(sound, "run %d frame %d", run, k);
             if (u == U::ACCEPTED) {                 // nothing directly bad comes out as floor in its own frame
