@@ -39,6 +39,10 @@ struct Params {
     double kerb_min_m = 0.10, kerb_flat_m = 0.03;
     double seen_weight = 0.3;
     double mono_weight = 1.0, truth_weight = 1.0;
+
+    // ---- not in the reference (terrain/README.md)
+    double max_speed_mps = 4.0, max_yaw_rate = 6.0;   // more than this (and the slack) between two frames is a jump
+    double jump_slack_m = 0.3, jump_slack_rad = 0.3;
 };
 
 // A camera's pose: x, y from base_link's origin, z above the GROUND (base_footprint), as in the master's generated
@@ -57,9 +61,26 @@ struct Frame {
     const uint8_t* points = nullptr;
     const uint8_t* sigma_z = nullptr;
     const uint8_t* cams = nullptr;
+    // Who made the frame, on which clock, in which run, with which calibration: a key the caller chooses. A memory
+    // serves ONE stream: a frame of another is refused until reset().
+    uint64_t stream = 0;
 };
 
 struct Pose { double x = 0, y = 0, yaw = 0; };   // base_link in the odometry frame (rad)
+
+// What update() did with a frame. Everything but ACCEPTED leaves the memory exactly as it was.
+enum class Update : uint8_t {
+    ACCEPTED = 0,
+    BAD_FRAME,          // a required plane (observed, cls, class_conf, height_band) is missing, or an impossible grid
+    BAD_STAMP,          // not finite
+    REPEATED_STAMP,     // equal to the last accepted one
+    BACKWARD_STAMP,     // before it: another epoch needs reset()
+    BAD_POSE,           // not finite, or beyond 1000 km / 10000 rad
+    POSE_JUMP,          // further than motion explains: a relocalisation needs reset()
+    OTHER_STREAM,       // another stream key, or mono after truth (or the reverse): needs reset()
+};
+constexpr int kUpdateResults = 8;
+const char* to_string(Update u);
 
 // The window's fused layers (odometry-frame cells).
 struct Fused {
@@ -83,14 +104,19 @@ public:
     // rig: the cameras that took the frames. A replay passes the rig of its RECORDING, not the chair's current one.
     // There is no default. An empty rig or a value that is not finite throws std::invalid_argument.
     explicit Memory(std::vector<Cam> rig, Params p = Params());
-    // pose AT THE CAPTURE STAMP, t = that stamp (s); mono: the reference's source "mono" (else truth)
-    void update(const Frame& f, const Pose& pose, double t, bool mono = true);
+    // pose AT THE CAPTURE STAMP, t = that stamp (s); mono: the reference's source "mono" (else truth).
+    // The planes must hold width * height values: a caller takes them from a checked frame::View.
+    Update update(const Frame& f, const Pose& pose, double t, bool mono = true);
+    // Forget everything, the clock and the stream too: a new run, a relocalisation, another source.
+    void reset();
     Fused fused() const;
     Out publish(const Pose& pose, double res = 0, int size = 0) const;
     std::vector<Object> objects(int min_cells = 4) const;
 
     const Params& params() const { return p_; }
     bool started() const { return have_org_; }
+    // How many frames ended in each result, since construction (reset() keeps the counts).
+    uint64_t count(Update u) const { return counts_[size_t(u)]; }
     double odometer() const { return odo_; }
     // the raw state, for the parity tool: name (as the reference's attribute) -> array
     std::vector<std::pair<std::string, const std::vector<double>*>> state() const {
@@ -99,6 +125,8 @@ public:
     }
 
 private:
+    Update admit(const Frame& f, const Pose& pose, double t, bool mono) const;
+    bool jumped(const Pose& pose, double dt) const;
     void shift_to(double x, double y);
     void forget(double dt, double dd);
     std::vector<uint8_t> kerbs(const std::vector<double>& elev, const std::vector<double>& sigma,
@@ -115,7 +143,10 @@ private:
     bool have_t_ = false;
     double t_ = 0, odo_ = 0;
     bool have_xy_ = false;
-    double last_x_ = 0, last_y_ = 0;
+    double last_x_ = 0, last_y_ = 0, last_yaw_ = 0;
+    uint64_t stream_ = 0;
+    bool mono_ = true;
+    uint64_t counts_[kUpdateResults] = {};
 };
 
 constexpr int kClasses = 14;

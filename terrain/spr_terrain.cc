@@ -1,5 +1,6 @@
-// spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. Statement for statement the numpy reference
-// (metis-worlds semantic_world/terrain.py b9f4688); its names are kept.
+// spr_terrain.cc — the terrain memory (HAND-OWNED): see spr_terrain.hh. The smoothed map is a port of the numpy
+// reference (metis-worlds semantic_world/terrain.py b9f4688) and keeps its names. The rules that leave the reference
+// are marked [D1]..[D10] and listed in terrain/README.md.
 #include "terrain/spr_terrain.hh"
 
 #include <algorithm>
@@ -13,9 +14,13 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr uint8_t FLOOR = 1, KERB = 2, RAMP = 4;
+constexpr uint8_t FLOOR = 1, KERB = 2, RAMP = 4, OTHER_OBSTACLE = 13;
 constexpr uint8_t kBandBits[3] = {2, 4, 8};
 constexpr double kBandZ[3][2] = {{0.05, 0.40}, {0.40, 1.20}, {1.20, 2.20}};
+
+constexpr double kMaxCoord = 1e6, kMaxYaw = 1e4;   // a pose beyond these is absurd
+constexpr double kMaxExtent = 200.0;          // m, a frame's reach from base_link
+constexpr uint32_t kMaxSide = 1024;           // cells
 
 bool is_mover(int c) { return c == 9 || c == 10 || c == 11; }
 
@@ -59,10 +64,61 @@ Memory::Memory(std::vector<Cam> rig, Params p) : rig_(std::move(rig)), p_(p) {
     for (const auto& c : rig_)
         for (double v : {c.x, c.y, c.z, c.yaw_deg, c.pitch_deg})
             if (!std::isfinite(v)) throw std::invalid_argument("terrain::Memory: a camera pose is not finite");
+    if (!(std::isfinite(p_.res) && p_.res > 0) || p_.size < 1 || p_.size > int(kMaxSide))
+        throw std::invalid_argument("terrain::Memory: an impossible window");
+    reset();
+}
+
+void Memory::reset() {
     const size_t n = N();
     prec_.assign(n, 0.0); pm_.assign(n, 0.0); bias2_.assign(n, 0.0); bw_.assign(n, 0.0); w_.assign(n, 0.0);
     t_seen_.assign(n, -kInf); d_seen_.assign(n, -kInf); t_mover_.assign(n, -kInf);
     L_.assign(3 * n, 0.0); Lm_.assign(3 * n, 0.0); alpha_.assign(size_t(kClasses) * n, p_.alpha0);
+    have_org_ = have_t_ = have_xy_ = false;
+    org_x_ = org_y_ = 0;
+    t_ = odo_ = last_x_ = last_y_ = last_yaw_ = 0;
+    stream_ = 0; mono_ = true;
+}
+
+const char* to_string(Update u) {
+    switch (u) {
+        case Update::ACCEPTED: return "accepted";
+        case Update::BAD_FRAME: return "a required plane is missing or the grid is impossible";
+        case Update::BAD_STAMP: return "the stamp is not finite";
+        case Update::REPEATED_STAMP: return "the stamp repeats the last one";
+        case Update::BACKWARD_STAMP: return "the stamp is before the last one";
+        case Update::BAD_POSE: return "the pose is not finite or absurd";
+        case Update::POSE_JUMP: return "the pose jumped further than motion explains";
+        case Update::OTHER_STREAM: return "the frame is of another stream";
+    }
+    return "unknown";
+}
+
+namespace {
+bool pose_ok(const Pose& p) {               // comparisons with a NaN are false
+    return std::fabs(p.x) <= kMaxCoord && std::fabs(p.y) <= kMaxCoord && std::fabs(p.yaw) <= kMaxYaw;
+}
+}  // namespace
+
+// [D7] Everything that can refuse a frame, before anything changes.
+Update Memory::admit(const Frame& f, const Pose& pose, double t, bool mono) const {
+    if (!f.observed || !f.cls || !f.class_conf || !f.height_band) return Update::BAD_FRAME;
+    if (f.width < 1 || f.height < 1 || f.width > kMaxSide || f.height > kMaxSide || !(f.res > 0)) return Update::BAD_FRAME;
+    const double x1 = f.ox + (f.width - 1.0) * f.res, y1 = f.oy + (f.height - 1.0) * f.res;
+    for (double v : {f.ox, f.oy, x1, y1})
+        if (!(std::fabs(v) <= kMaxExtent)) return Update::BAD_FRAME;
+    if (!std::isfinite(t)) return Update::BAD_STAMP;
+    if (!pose_ok(pose)) return Update::BAD_POSE;
+    if (!have_t_) return Update::ACCEPTED;
+    if (f.stream != stream_ || mono != mono_) return Update::OTHER_STREAM;
+    if (t == t_) return Update::REPEATED_STAMP;
+    if (t < t_) return Update::BACKWARD_STAMP;
+    return jumped(pose, t - t_) ? Update::POSE_JUMP : Update::ACCEPTED;
+}
+
+bool Memory::jumped(const Pose& p, double dt) const {
+    return std::hypot(p.x - last_x_, p.y - last_y_) > p_.max_speed_mps * dt + p_.jump_slack_m ||
+           std::fabs(wrap(p.yaw - last_yaw_)) > p_.max_yaw_rate * dt + p_.jump_slack_rad;
 }
 
 void Memory::shift_to(double x, double y) {
@@ -102,14 +158,19 @@ void Memory::forget(double dt, double dd) {
         }
 }
 
-void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
+Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
+    const Update verdict = admit(f, pose, t, mono);
+    ++counts_[size_t(verdict)];
+    if (verdict != Update::ACCEPTED) return verdict;
+    if (!have_t_) { stream_ = f.stream; mono_ = mono; }
+
     const double x0 = pose.x, y0 = pose.y, yaw = pose.yaw;
     double dd = 0.0;
     if (have_xy_) { dd = std::hypot(x0 - last_x_, y0 - last_y_); odo_ += dd; }
-    const double dt = have_t_ ? std::max(0.0, t - t_) : 0.0;
+    const double dt = have_t_ ? t - t_ : 0.0;
     shift_to(x0, y0);
     if (have_t_) forget(dt, dd);
-    t_ = t; have_t_ = true; last_x_ = x0; last_y_ = y0; have_xy_ = true;
+    t_ = t; have_t_ = true; last_x_ = x0; last_y_ = y0; last_yaw_ = yaw; have_xy_ = true;
 
     // the measurements: observed cells with direct points, in row-major order
     struct M { int cls; double conf; uint8_t band; bool has_e; double ez, sig, cx, cy, cz, zpt, rng, bias, R, X, Y, CX, CY;
@@ -125,7 +186,7 @@ void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             if (f.points && f.points[i] == 0) continue;
             M m{};
             const double bx = f.ox + ix * f.res, by = f.oy + iy * f.res;
-            m.cls = f.cls[i];
+            m.cls = f.cls[i] < kClasses ? f.cls[i] : OTHER_OBSTACLE;   // [D8] a later schema's class is an obstacle
             m.conf = f.class_conf[i] / 255.0;
             m.band = f.height_band[i];
             const int16_t er = f.elevation ? f.elevation[i] : int16_t(-32768);
@@ -136,7 +197,7 @@ void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             m.sig = std::max(m.sig, 0.01);
             int ci = -1;
             const uint8_t cb = f.cams ? f.cams[i] : 0;
-            for (int k = ncam - 1; k >= 0; --k) if ((cb >> k) & 1) ci = k;
+            for (int k = std::min(ncam, 8) - 1; k >= 0; --k) if ((cb >> k) & 1) ci = k;
             if (ci < 0) {
                 const double ang = std::atan2(by, bx);
                 double best = kInf;
@@ -156,7 +217,7 @@ void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
             m.gx = long(std::floor(m.X / p_.res)) - org_x_; m.gy = long(std::floor(m.Y / p_.res)) - org_y_;
             ms.push_back(m);
         }
-    if (ms.empty()) return;
+    if (ms.empty()) return verdict;
 
     const long n = p_.size;
     const size_t NN = N();
@@ -216,6 +277,7 @@ void Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     }
     for (auto& v : L_) v = std::min(std::max(v, p_.l_min), p_.l_max);
     for (auto& v : Lm_) v = std::min(std::max(v, p_.l_min), p_.l_max);
+    return verdict;
 }
 
 std::vector<uint8_t> Memory::kerbs(const std::vector<double>& elev, const std::vector<double>& sigma,
@@ -342,22 +404,24 @@ std::vector<Object> Memory::objects(int min_cells) const {
 }
 
 Out Memory::publish(const Pose& pose, double res, int size) const {
-    res = res > 0 ? res : p_.res;
-    size = size > 0 ? size : p_.size;
-    const Fused F = fused();
+    res = std::isfinite(res) && res > 0 ? res : p_.res;
+    size = size > 0 ? std::min(size, int(kMaxSide)) : p_.size;
     const int n = p_.size;
     const size_t M = size_t(size) * size;
     Out o;
     o.size = size; o.res = res; o.origin = -0.5 * size * res + 0.5 * res;
     o.observed.assign(M, 255); o.cls.assign(M, 0); o.class_conf.assign(M, 0); o.height_band.assign(M, 0);
     o.sigma.assign(M, 255); o.age.assign(M, 255); o.elevation.assign(M, int16_t(-32768)); o.step.assign(M, int8_t(-128));
+    // [D7] a pose the memory cannot place, or one that jumped since the last frame, shows nothing
+    if (!have_t_ || !pose_ok(pose) || !(size * res <= 2 * kMaxExtent) || jumped(pose, 0)) return o;
+    const Fused F = fused();
     const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
     for (int iy = 0; iy < size; ++iy)
         for (int ix = 0; ix < size; ++ix) {
             const double bx = o.origin + ix * res, by = o.origin + iy * res;
             const long tx = long(std::floor((pose.x + c * bx - s * by) / p_.res)) - org_x_;
             const long ty = long(std::floor((pose.y + s * bx + c * by) / p_.res)) - org_y_;
-            if (!have_org_ || tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+            if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
             const size_t j = size_t(ty) * n + tx, i = size_t(iy) * size + ix;
             if (!F.seen[j]) continue;
             o.observed[i] = 0;

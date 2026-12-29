@@ -1,0 +1,174 @@
+// spr_terrain_admission_test — which frames the terrain memory takes (HAND-OWNED): rules D7 and D8 of terrain/README.md.
+// A refused frame leaves the memory as it was, bit for bit. Then random frames, poses and stamps, for the sanitizers.
+#include "test/terrain_fixture.hh"
+
+#include <algorithm>
+#include <functional>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <string>
+
+using namespace terrain_fixture;
+
+namespace {
+
+using U = t::Update;
+const double NaN = std::numeric_limits<double>::quiet_NaN(), Inf = std::numeric_limits<double>::infinity();
+const size_t A = idx(1.05, 0.25);
+
+struct Snap {
+    std::vector<std::vector<double>> state;
+    t::Out out;
+    double odo;
+    explicit Snap(const t::Memory& m) : out(m.publish({})), odo(m.odometer()) { for (auto& [n, v] : m.state()) state.push_back(*v); }
+    bool operator==(const Snap& o) const {
+        return state == o.state && odo == o.odo && out.cls == o.out.cls && out.observed == o.out.observed && out.age == o.out.age &&
+               out.class_conf == o.out.class_conf && out.elevation == o.out.elevation && out.step == o.out.step &&
+               out.height_band == o.out.height_band;
+    }
+};
+
+void refuses() {
+    const Scene floor = Scene().put(1.05, 0.25).put(1.15, 0.25), wall = Scene().put(1.05, 0.25, hazard(5));
+    struct Case { const char* what; U want; double t; t::Pose p; bool mono; std::function<void(t::Frame&)> f; };
+    const auto same = [](t::Frame&) {};
+    const Case cases[] = {
+        {"NaN stamp", U::BAD_STAMP, NaN, {}, true, same},
+        {"infinite stamp", U::BAD_STAMP, Inf, {}, true, same},
+        {"the stamp again", U::REPEATED_STAMP, 100, {}, true, same},
+        {"an earlier stamp", U::BACKWARD_STAMP, 90, {}, true, same},
+        {"NaN x", U::BAD_POSE, 100.1, {NaN, 0, 0}, true, same},
+        {"infinite y", U::BAD_POSE, 100.1, {0, -Inf, 0}, true, same},
+        {"NaN yaw", U::BAD_POSE, 100.1, {0, 0, NaN}, true, same},
+        {"x = 1e25 m", U::BAD_POSE, 100.1, {1e25, 0, 0}, true, same},
+        {"yaw = 1e20", U::BAD_POSE, 100.1, {0, 0, 1e20}, true, same},
+        {"5 m in 0.1 s", U::POSE_JUMP, 100.1, {5, 0, 0}, true, same},
+        {"a half turn in 0.1 s", U::POSE_JUMP, 100.1, {0, 0, 3.14}, true, same},
+        {"truth after mono", U::OTHER_STREAM, 100.1, {}, false, same},
+        {"another stream", U::OTHER_STREAM, 100.1, {}, true, [](t::Frame& f) { f.stream = 9; }},
+        {"no observed plane", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.observed = nullptr; }},
+        {"no class plane", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.cls = nullptr; }},
+        {"no confidence plane", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.class_conf = nullptr; }},
+        {"no band plane", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.height_band = nullptr; }},
+        {"no cells", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.width = 0; }},
+        {"too many cells", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.height = 1u << 31; }},
+        {"NaN resolution", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.res = NaN; }},
+        {"resolution 0", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.res = 0; }},
+        {"infinite resolution", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.res = Inf; }},
+        {"NaN origin", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.oy = NaN; }},
+        {"an origin 1e30 m away", U::BAD_FRAME, 100.1, {}, true, [](t::Frame& f) { f.ox = 1e30; }},
+    };
+    t::Memory m(kRig);
+    CHECK(m.update(floor.frame(), {}, 100) == U::ACCEPTED);
+    const Snap before(m);
+    uint64_t bad = 0;
+    for (const auto& k : cases) {
+        t::Frame f = wall.frame();
+        k.f(f);
+        const U got = m.update(f, k.p, k.t, k.mono);
+        CHECKF(got == k.want, "%s: %s", k.what, t::to_string(got));
+        CHECKF(Snap(m) == before, "%s changed the memory", k.what);
+        ++bad;
+    }
+    uint64_t counted = 0;
+    for (int u = 1; u < t::kUpdateResults; ++u) counted += m.count(U(u));
+    CHECK(counted == bad && m.count(U::POSE_JUMP) == 2 && m.count(U::ACCEPTED) == 1);
+    CHECK(m.update(wall.frame(), {0.2, 0, 0.1}, 100.1) == U::ACCEPTED);     // and it goes on
+    // the first frame has nothing to jump from, but must be sound
+    t::Memory n(kRig);
+    CHECK(n.update(floor.frame(), {NaN, 0, 0}, 0) == U::BAD_POSE && !n.started());
+    CHECK(n.update(floor.frame(), {500, -900, 40}, -5) == U::ACCEPTED);
+}
+
+void reset_starts_over() {
+    const Scene floor = Scene().put(1.05, 0.25);
+    t::Memory m(kRig);
+    m.update(floor.frame(), {}, 100);
+    CHECK(m.update(Scene().frame(), {5, 0, 0}, 100.1) == U::POSE_JUMP);
+    CHECK(m.publish({5, 0, 0}).observed[idx(-3.95, 0.25)] == 255);          // nor can the old map be read there
+    m.reset();
+    CHECK(!m.started() && m.publish({}).observed[A] == 255 && m.odometer() == 0);
+    t::Frame f = floor.frame(); f.stream = 3;
+    CHECK(m.update(f, {5, 0, 0}, 1, false) == U::ACCEPTED);                 // an earlier epoch, another source and place
+    const auto o = m.publish({5, 0, 0});
+    CHECK(o.observed[A] == 0 && std::count(o.observed.begin(), o.observed.end(), 0) == 1);
+    CHECK(o.observed[idx(-3.95, 0.25)] == 255);
+}
+
+void publish_is_guarded() {
+    t::Memory m(kRig);
+    CHECK(m.publish({}).observed[A] == 255);        // before any frame
+    m.update(Scene().put(1.05, 0.25).frame(), {}, 0);
+    for (const t::Pose& p : {t::Pose{NaN, 0, 0}, {0, 0, Inf}, {1e25, 0, 0}, {0, 0, 1e20}, {3, 0, 0}, {0, 0, 2}}) {
+        const auto o = m.publish(p);
+        CHECK(std::count(o.observed.begin(), o.observed.end(), 255) == N * N);
+    }
+    CHECK(m.publish({}, NaN, -4).size == N && m.publish({}, 1e30, 10).size == 10 && m.publish({}, 1e-30, 4).size == 4);
+    for (t::Params p : {[] { t::Params q; q.res = 0; return q; }(), [] { t::Params q; q.size = 0; return q; }(),
+                        [] { t::Params q; q.res = NaN; return q; }(), [] { t::Params q; q.size = 1 << 30; return q; }()}) {
+        bool threw = false;
+        try { t::Memory bad(kRig, p); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw);
+    }
+}
+
+// Every byte value in every plane, odd grids, wild poses and stamps, planes allocated to the exact size.
+void random_frames() {
+    std::mt19937 g(20261229);
+    auto pick = [&](int n) { return int(g() % uint32_t(n)); };
+    const double odd[] = {NaN, Inf, -Inf, 1e300, -1e300, 0, -0.1, 1e-300};
+    uint64_t taken = 0, refused = 0;
+    t::Params small; small.size = 40;
+    for (int run = 0; run < 12; ++run) {
+        t::Memory m(kRig, small);
+        t::Pose p; double time = 0;
+        for (int k = 0; k < 40; ++k) {
+            const uint32_t w = 1 + uint32_t(pick(48)), h = 1 + uint32_t(pick(48)); const size_t n = size_t(w) * h;
+            std::vector<std::vector<uint8_t>> b(7, std::vector<uint8_t>(n));
+            std::vector<int16_t> e(n);
+            const bool tame = pick(2);
+            for (auto& v : b) for (auto& x : v) x = uint8_t(g());
+            for (size_t i = 0; i < n; ++i) { if (pick(3)) b[0][i] = 0; if (tame) b[1][i] %= 16; e[i] = int16_t(tame ? pick(60) - 30 : int(g())); }
+            t::Frame f; f.width = w; f.height = h; f.res = pick(8) ? 0.1 : 0.4; f.ox = -0.05 * w; f.oy = -0.05 * h;
+            f.observed = b[0].data(); f.cls = b[1].data(); f.class_conf = b[2].data(); f.height_band = b[3].data();
+            if (pick(5)) f.elevation = e.data();
+            if (pick(5)) f.points = b[4].data();
+            if (pick(5)) f.sigma_z = b[5].data();
+            if (pick(5)) f.cams = b[6].data();
+            p.x += 0.01 * (pick(41) - 20); p.y += 0.01 * (pick(41) - 20); p.yaw += 0.01 * (pick(41) - 20);
+            time += pick(10) ? 0.1 : 8.0;
+            t::Pose q = p; double at = time;
+            switch (pick(12)) {
+                case 0: q.x = odd[pick(8)]; break;
+                case 1: q.yaw = odd[pick(8)]; break;
+                case 2: at = odd[pick(8)]; break;
+                case 3: f.res = odd[pick(8)]; break;
+                case 4: f.ox = odd[pick(8)]; break;
+                case 5: f.width = 0; break;
+                case 6: f.cls = nullptr; break;
+                default: break;
+            }
+            const U u = m.update(f, q, at);
+            (u == U::ACCEPTED ? taken : refused)++;
+            const auto o = m.publish(q);
+            (void)m.objects(1);
+            CHECK(o.cls.size() == size_t(o.size) * o.size);
+            if (u == U::ACCEPTED) {
+                p = q;
+            } else if (std::isfinite(at) && at > time) time = at;
+        }
+    }
+    std::printf("random frames: %llu taken, %llu refused\n", (unsigned long long)taken, (unsigned long long)refused);
+    CHECK(taken > 200 && refused > 50);
+}
+
+}  // namespace
+
+int main() {
+    refuses();
+    reset_starts_over();
+    publish_is_guarded();
+    random_frames();
+    return finish("spr_terrain_admission_test");
+}
