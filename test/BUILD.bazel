@@ -30,7 +30,7 @@ cc_test(
 # Broken headers and chunks, named and random.
 cc_test(
     name = "spr_malformed_test",
-    srcs = ["spr_malformed_test.cc"],
+    srcs = ["spr_malformed_test.cc", "frame_fixture.hh"],
     copts = COPTS + ["-Wall", "-Wextra"],
     deps = ["//spr:spr_frame", "//terrain:spr_terrain"],
 )

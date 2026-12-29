@@ -285,6 +285,44 @@ bool Pairer::on_chunk(size_t stream, const ChunkRef& c) {
     return true;
 }
 
+void Pairer::take(const Header& h, const std::vector<Part>& parts, uint64_t now, const OnFrame& f) {
+    auto refuse = [&](uint64_t& count, const std::string& why) {
+        ++count;
+        st_.last_error = "header seq " + std::to_string(h.seq) + ": " + why;
+    };
+    View view;
+    if (const auto e = check_frame(h, parts, &view); !e.empty()) return refuse(st_.bad_frames, e);
+    if (old(now, h.pub_ns)) return refuse(st_.stale, "stale, or published in the future");
+    const At at{h.stamp_ns, uint32_t(h.source)};
+    Step step = Step::NEW_EPOCH;                // the first frame has nothing to follow
+    if (started_) {
+        const bool same = at.source == last_.source;
+        if (same && follows(at.stamp, last_.stamp)) {
+            step = Step::NEXT;
+            next_n_ = 0;                        // the old stream lives: whatever else was seen is not confirmed
+        } else if (same && at.stamp <= last_.stamp && last_.stamp - at.stamp <= clock_.max_step_ns) {
+            next_n_ = 0;
+            return refuse(st_.stamp_regress, "a stamp not after the last one");
+        } else {
+            next_n_ = next_n_ > 0 && at.source == next_.source && follows(at.stamp, next_.stamp) ? next_n_ + 1 : 1;
+            next_ = at;
+            const bool ahead = same && at.stamp > last_.stamp;
+            if (next_n_ < clock_.confirm) {
+                if (!same) return refuse(st_.other_source, "another source");
+                if (ahead) return refuse(st_.stamp_jump, "a stamp far after the last one");
+                return refuse(st_.stamp_regress, "a stamp far before the last one");
+            }
+            if (ahead) step = Step::RESUMED;
+        }
+    }
+    if (!f(h, parts, Delivery{view, step})) return refuse(st_.not_taken, "not taken by the consumer");
+    if (step == Step::RESUMED) ++st_.resumed;
+    if (step == Step::NEW_EPOCH) ++st_.epochs;
+    started_ = true;
+    last_ = at;
+    next_n_ = 0;
+}
+
 void Pairer::pump(uint64_t now, const OnFrame& f) {
     for (auto it = headers_.begin(); it != headers_.end();) {
         const Header& h = it->second;
@@ -307,22 +345,7 @@ void Pairer::pump(uint64_t now, const OnFrame& f) {
             continue;
         }
         ++st_.paired;
-        const std::string seq = "header seq " + std::to_string(it->first);
-        if (have_source_ && uint32_t(h.source) != source_) {
-            ++st_.other_source;
-            st_.last_error = seq + " is of another source";
-        } else if (h.stamp_ns <= last_stamp_) {
-            ++st_.stamp_regress;
-            st_.last_error = seq + " has a stamp not after the last one";
-        } else if (old(now, h.pub_ns)) {
-            ++st_.stale;
-            st_.last_error = seq + " is stale";
-        } else {
-            last_stamp_ = h.stamp_ns;
-            source_ = uint32_t(h.source);
-            have_source_ = true;
-            f(h, pt->second);
-        }
+        take(h, pt->second, now, f);
         for (auto& p : pt->second) release_(p);
         parts_.erase(pt);
         it = headers_.erase(it);
@@ -345,9 +368,10 @@ void Pairer::clear() {
         for (auto& p : v) release_(p);
     parts_.clear();
     headers_.clear();
-    last_stamp_ = last_hdr_seq_ = 0;
+    last_hdr_seq_ = 0;
     std::fill(last_chunk_seq_.begin(), last_chunk_seq_.end(), 0);
-    have_source_ = false;
+    started_ = false;
+    next_n_ = 0;
 }
 
 }  // namespace ara::spr::frame

@@ -15,8 +15,10 @@ const size_t A = idx(AX, AY);
 
 struct Run {                                        // a chair that stands still, 10 Hz unless told
     t::Memory m{kRig};
-    double time = 0, dt = 0.1;
+    double time = 0, dt = 0.1, last = 0;
     t::Out step(const Scene& s) {
+        if (time - last > 2) m.resume();            // a test's long pause, said as a node would say it
+        last = time;
         const auto r = m.update(s.frame(), {}, time);
         CHECKF(r == t::Update::ACCEPTED, "%s", t::to_string(r));
         time += dt;
@@ -202,7 +204,7 @@ void mixed_hazards() {
         t::Frame f = s.frame(); f.res = 0.05; f.ox = AX - 0.025 - 0.05 * double(A % N); f.oy = AY - 0.05 * double(A / N);
         t::Memory m(kRig);
         CHECK(m.update(f, {}, 0) == t::Update::ACCEPTED);
-        if (later > 0) { CHECK(m.update(Scene().frame(), {}, later) == t::Update::ACCEPTED); }
+        if (later > 0) { m.resume(); CHECK(m.update(Scene().frame(), {}, later) == t::Update::ACCEPTED); }
         return m.publish({});
     };
     for (bool turned : {false, true}) {
@@ -381,7 +383,7 @@ void numbers() {
     t::Memory truth(kRig); truth.update(floor.frame(), {}, 0, false);
     CHECK(std::fabs(truth.fused().sigma[A] - 0.03) < 1e-9);
     // forgetting: 10 s halve the weight
-    m.update(none.frame(), {}, 10);
+    m.resume(); m.update(none.frame(), {}, 10);
     CHECK(std::fabs(at(m, "w", A) - 0.5) < 1e-9);
     // 5 m of driving halve it; the window rolls, the cell keeps its place in the odometry frame
     t::Memory d(kRig); d.update(floor.frame(), {}, 0);
@@ -400,7 +402,7 @@ void numbers() {
     // bias, weigh half.
     {
         Obs near; near.sigma = 30; near.elev = 0; Obs high = near; high.elev = 20;
-        t::Memory b(kRig); b.update(only(high).frame(), {}, 0); b.update(only(near).frame(), {}, 10);
+        t::Memory b(kRig); b.update(only(high).frame(), {}, 0); b.resume(); b.update(only(near).frame(), {}, 10);
         const double r2 = std::sqrt(dx * dx + dy * dy + 0.25), b2 = 0.05 * r2 * (0.5 / r2);
         const double want = std::sqrt(1 / (1.5 / 0.09) + (0.5 * b2 * b2 + bias * bias) / 1.5);
         CHECKF(std::fabs(b.fused().sigma[A] - want) < 1e-9, "%.6f for %.6f", b.fused().sigma[A], want);

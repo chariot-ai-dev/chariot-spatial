@@ -99,6 +99,8 @@ void Memory::reset() {
     L_.assign(3 * n, 0.0); Lm_.assign(3 * n, 0.0); alpha_.assign(size_t(kClasses) * n, p_.alpha0);
     cells_.assign(n, Cell{});
     hazards_.assign(n, Hazard{});
+    resumed_ = false;
+    far_n_ = 0;
     have_org_ = have_t_ = have_xy_ = false;
     org_x_ = org_y_ = 0;
     t_ = odo_ = last_x_ = last_y_ = last_yaw_ = 0;
@@ -112,6 +114,7 @@ const char* to_string(Update u) {
         case Update::BAD_STAMP: return "the stamp is not finite";
         case Update::REPEATED_STAMP: return "the stamp repeats the last one";
         case Update::BACKWARD_STAMP: return "the stamp is before the last one";
+        case Update::STAMP_JUMP: return "the stamp is too far ahead of the last one";
         case Update::BAD_POSE: return "the pose is not finite or absurd";
         case Update::POSE_JUMP: return "the pose jumped further than motion explains";
         case Update::OTHER_STREAM: return "the frame is of another stream";
@@ -138,12 +141,13 @@ Update Memory::admit(const Frame& f, const Pose& pose, double t, bool mono) cons
     if (f.stream != stream_ || mono != mono_) return Update::OTHER_STREAM;
     if (t == t_) return Update::REPEATED_STAMP;
     if (t < t_) return Update::BACKWARD_STAMP;
+    if (!resumed_ && t - t_ > p_.max_gap_s) return Update::STAMP_JUMP;
     return jumped(pose, t - t_) ? Update::POSE_JUMP : Update::ACCEPTED;
 }
 
-bool Memory::jumped(const Pose& p, double dt) const {
-    return std::hypot(p.x - last_x_, p.y - last_y_) > p_.max_speed_mps * dt + p_.jump_slack_m ||
-           std::fabs(wrap(p.yaw - last_yaw_)) > p_.max_yaw_rate * dt + p_.jump_slack_rad;
+bool Memory::jumped(const Pose& from, const Pose& p, double dt) const {
+    return std::hypot(p.x - from.x, p.y - from.y) > p_.max_speed_mps * dt + p_.jump_slack_m ||
+           std::fabs(wrap(p.yaw - from.yaw)) > p_.max_yaw_rate * dt + p_.jump_slack_rad;
 }
 
 void Memory::shift_to(double x, double y) {
@@ -254,7 +258,13 @@ void Memory::expire() {
 Update Memory::update(const Frame& f, const Pose& pose, double t, bool mono) {
     const Update verdict = admit(f, pose, t, mono);
     ++counts_[size_t(verdict)];
+    if (verdict == Update::POSE_JUMP) {             // the memory stays as it is; only relocated() hears of it
+        far_n_ = far_n_ > 0 && t > far_t_ && t - far_t_ <= p_.max_gap_s && !jumped(far_, pose, t - far_t_) ? far_n_ + 1 : 1;
+        far_ = pose; far_t_ = t;
+    }
     if (verdict != Update::ACCEPTED) return verdict;
+    far_n_ = 0;
+    resumed_ = false;
     if (!have_t_) { stream_ = f.stream; mono_ = mono; }
     ++frame_;
 

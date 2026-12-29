@@ -3,6 +3,7 @@
 // -D_GLIBCXX_DEBUG: every chunk is its own allocation of the exact size (test/README.md).
 #include "spr/spr_frame.hh"
 #include "terrain/spr_terrain.hh"
+#include "test/frame_fixture.hh"
 
 #include <cstdio>
 #include <cstdlib>
@@ -14,66 +15,14 @@
 #include <vector>
 
 using namespace ara::spr;
+using namespace frame_fixture;
 
 namespace {
 
 int fails = 0;
 #define EXPECT(c, ...) do { if (!(c)) { ++fails; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
-constexpr uint32_t W = 160, CELLS = W * W;
 const float NaN = std::numeric_limits<float>::quiet_NaN(), Inf = std::numeric_limits<float>::infinity();
-
-struct Frame {
-    std::unique_ptr<frame::Header> h = std::make_unique<frame::Header>();
-    std::vector<uint64_t> words;            // the chunk, aligned, no spare byte
-    uint32_t size = 0;
-    uint8_t* data() { return reinterpret_cast<uint8_t*>(words.data()); }
-    wire::SprChunkHeader& ch() { return *reinterpret_cast<wire::SprChunkHeader*>(data()); }
-    wire::SprChunkLayer* tab() { return reinterpret_cast<wire::SprChunkLayer*>(data() + sizeof(wire::SprChunkHeader)); }
-    uint8_t* plane(int j) { return data() + tab()[j].offset_bytes; }
-    frame::ChunkRef ref() { return {data(), size, nullptr}; }
-    std::vector<frame::Part> parts() { frame::Part p; p.c = ref(); p.n_layers = ch().n_layers; return {p}; }
-};
-
-// every layer of the catalogue that fits the header's 16; row 0 unseen, the rest seen floor
-Frame build() {
-    Frame f;
-    auto& h = *f.h;
-    h = system_spr_SprFrameHeader_init_zero;
-    const uint32_t ids[] = {1, 2, 3, 4, 5, 6, 9, 14, 15, 16, 17, 18};
-    const int fill[] = {0, 1, 200, 1, 0, 200, 0, 1, 3, 1, 3, 0};
-    const uint32_t n = 12;
-    uint32_t off = wire::table_bytes(n);
-    wire::SprChunkLayer tab[n];
-    for (uint32_t j = 0; j < n; ++j) {
-        const auto* d = wire::layer_def(ids[j]);
-        const uint32_t size = CELLS * wire::dtype_size(d->dtype);
-        tab[j] = {uint16_t(ids[j]), uint16_t(d->dtype), d->unknown, off, size};
-        auto& L = h.layers[h.layers_count++];
-        L.layer = system_spr_SprLayer(ids[j]); L.dtype = system_spr_SprDtype(d->dtype); L.scale = d->scale; L.offset = d->offset;
-        L.unknown = d->unknown; L.offset_bytes = off; L.size_bytes = size;
-        off = wire::align_up(off + size);
-    }
-    f.size = off;
-    f.words.assign(off / 8, 0);
-    f.ch() = {wire::kMagic, wire::kVersion, 7, 1000, 1000, 1, W, W, 0.10f, -7.95f, -7.95f, n, off};
-    std::memcpy(f.tab(), tab, sizeof tab);
-    for (uint32_t j = 0; j < n; ++j)
-        for (uint32_t i = 0; i < CELLS; ++i) {
-            const int v = i < W ? tab[j].unknown : fill[j];
-            if (wire::dtype_size(tab[j].dtype) == 2) { const int16_t e = int16_t(v); std::memcpy(f.plane(int(j)) + 2 * i, &e, 2); }
-            else f.plane(int(j))[i] = uint8_t(v);
-        }
-    h.version = wire::kVersion; h.seq = 7; h.stamp_ns = h.pub_ns = 1000;
-    h.profile = system_spr_SprProfile_SprProfile_WC;
-    h.has_grid = true; h.grid.width = h.grid.height = W; h.grid.resolution_m = 0.10f; h.grid.origin_x_m = h.grid.origin_y_m = -7.95f;
-    h.chunk_bytes = off;
-    h.n_movers = h.movers_count = 1; h.movers[0].cls = system_spr_SprClass_SprClass_PERSON;
-    h.movers[0].half_x = h.movers[0].half_y = h.movers[0].half_z = 0.3f;
-    h.n_objects = h.objects_count = 1; h.objects[0].half_x = h.objects[0].half_y = 0.3f; h.objects[0].height = 1;
-    h.boundaries_count = 1; h.boundaries[0].line.xy_cm_count = 4; h.boundaries[0].height_m = 1;
-    return f;
-}
 
 void named() {
     { auto f = build(); const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "the sound frame: %s", e.c_str()); }
@@ -135,9 +84,8 @@ void named() {
 void pairing() {
     int released = 0, delivered = 0;
     auto rel = [&](frame::Part&) { ++released; };
-    auto count = [&](const frame::Header&, const std::vector<frame::Part>& p) { delivered += !p.empty(); };
-    auto restamp = [](Frame& f, uint64_t seq, uint64_t stamp, uint64_t pub) {
-        f.h->seq = f.ch().seq = seq; f.h->stamp_ns = f.ch().stamp_ns = stamp; f.h->pub_ns = f.ch().pub_ns = pub;
+    auto count = [&](const frame::Header&, const std::vector<frame::Part>& p, const frame::Delivery& d) {
+        delivered += !p.empty() && d.view.has(1); return true;
     };
     {   // a header without layers, and nothing else
         frame::Pairer p(1, rel);
@@ -165,7 +113,8 @@ void pairing() {
         p.clear();
         EXPECT(give(1, 5, 5, 6, 1) == 1, "a new run after clear()");
         const uint64_t never = ~0ull;
-        EXPECT(give(2, 10, never, 20, 1) == 1, "a publish time in the future");
+        EXPECT(give(2, 10, never, 20, 1) == 0 && p.stats().stale == 2, "a publish time without end is no fresh one");
+        EXPECT(give(3, 10, 60, 20, 1) == 1, "a publish time a little ahead");
     }
     {   // what a chunk's own header says is checked against its length; a transport without sizes needs the pool's
         auto f = build(); auto c = f.ref();
@@ -187,6 +136,115 @@ void pairing() {
         EXPECT(released == 100 - int(frame::Pairer::kMaxHeld), "released %d", released);
         p.clear();
         EXPECT(released == 100, "released %d after clear()", released);
+    }
+}
+
+// One wrong frame neither locks the stream nor starts a new one; three that agree do. 10 Hz, stamps on a clock of their
+// own; the pairer's now is another clock.
+void one_wrong_frame() {
+    constexpr uint64_t MS = 1000000, NEVER = ~0ull, T0 = 50000 * MS;
+    struct Stream {
+        frame::Pairer p{1, [this](frame::Part&) { ++released; }};
+        int released = 0, given = 0;
+        bool take = true;
+        uint64_t seq = 0, now = 900000 * MS;
+        frame::Step last = frame::Step::NEXT;
+        // '.': not delivered, or how it was
+        char give(uint64_t stamp, int source = 0, const std::function<void(Frame&)>& f = nullptr) {
+            Frame x = build();
+            now += 100 * MS;
+            restamp(x, ++seq, stamp, now - 20 * MS); x.h->source = system_spr_SprSource(source);
+            if (f) f(x);
+            char got = '.';
+            p.on_header(*x.h);
+            if (p.on_chunk(0, x.ref())) ++given;
+            p.pump(now, [&](const frame::Header&, const std::vector<frame::Part>&, const frame::Delivery& d) {
+                got = d.step == frame::Step::NEXT ? 'n' : d.step == frame::Step::RESUMED ? 'r' : 'E';
+                return take;
+            });
+            return got;
+        }
+        std::string sound(uint64_t from, int n, int source = 0) {
+            std::string s; for (int k = 0; k < n; ++k) s += give(from + uint64_t(k) * 100 * MS, source); return s;
+        }
+    };
+    struct Case { const char* what; uint64_t stamp; int source; std::function<void(Frame&)> f; const char* first; const char* after; };
+    const Case cases[] = {
+        // what follows it: sound frames from T0 + 0.9 s when it was the very first, from T0 + 0.6 s in a running stream
+        {"header UINT64_MAX, chunk sound", 0, 0, [=](Frame& f) { f.h->stamp_ns = NEVER; }, "Ennn", "nnnn"},
+        {"both UINT64_MAX", NEVER, 0, nullptr, "..En", "nnnn"},
+        {"an hour ahead", T0 + 3600000 * MS, 0, nullptr, "..En", "nnnn"},
+        {"0.6 s ahead of the last", T0 + 1000 * MS, 0, nullptr, "..nn", "nnnn"},
+        {"0.4 s ahead of the last", T0 + 800 * MS, 0, nullptr, "nnnn", "...n"},
+        {"stamp 0", 0, 0, nullptr, "..rn", "nnnn"},
+        {"truth", T0 + 500 * MS, 1, nullptr, "..En", "nnnn"},
+        {"broken truth", T0 + 500 * MS, 1, [](Frame& f) { f.h->layers[6].scale = 1; }, "Ennn", "nnnn"},
+        {"resolution 0.20", NEVER, 0, [](Frame& f) { f.h->grid.resolution_m = f.ch().resolution_m = 0.2f; }, "Ennn", "nnnn"},
+        {"published at the end of time", NEVER, 0, [=](Frame& f) { f.h->pub_ns = f.ch().pub_ns = NEVER; }, "Ennn", "nnnn"},
+        {"a seq without end", T0 + 500 * MS, 0, [=](Frame& f) { f.h->seq = f.ch().seq = NEVER; }, "nnnn", "nnnn"},
+    };
+    for (const auto& k : cases) {
+        {   // as the first frame of all; sound frames from T0 + 0.9 s
+            Stream s; s.give(k.stamp, k.source, k.f);
+            const auto got = s.sound(T0 + 900 * MS, 4);
+            EXPECT(got == k.first, "%s, first: %s for %s", k.what, got.c_str(), k.first);
+            EXPECT(s.sound(T0 + 1300 * MS, 50) == std::string(50, 'n'), "%s, first: later frames lost", k.what);
+            EXPECT(s.released == s.given, "%s: %d released of %d", k.what, s.released, s.given);
+        }
+        {   // after five sound ones, 0 to 0.4 s; the wrong one takes the place of the sixth
+            Stream s;
+            EXPECT(s.sound(T0, 5) == "Ennnn", "the stream itself");
+            s.give(k.stamp, k.source, k.f);
+            const auto got = s.sound(T0 + 600 * MS, 4);
+            EXPECT(got == k.after, "%s, in the stream: %s for %s", k.what, got.c_str(), k.after);
+            EXPECT(s.sound(T0 + 1000 * MS, 50) == std::string(50, 'n') && s.p.stats().epochs == 1 && s.p.stats().resumed == 0,
+                   "%s, in the stream: later frames lost, or a new epoch", k.what);
+        }
+        {   // every second frame wrong
+            Stream s; s.sound(T0, 5);
+            int lost = 0;
+            for (int j = 0; j < 40; ++j) {
+                if (j % 2) lost += s.give(T0 + uint64_t(500 + 100 * j) * MS) != 'n';
+                else if (k.stamp != T0 + 800 * MS && k.stamp != T0 + 1000 * MS) s.give(k.stamp, k.source, k.f);
+            }
+            EXPECT(lost == 0 && s.p.stats().epochs == 1, "%s, every second frame: %d lost", k.what, lost);
+        }
+    }
+    {   // the first stamp may be 0
+        Stream s; EXPECT(s.sound(0, 4) == "Ennn", "a stream from 0");
+        EXPECT(s.give(300 * MS) == '.' && s.p.stats().stamp_regress == 1, "a repeated stamp");
+    }
+    {   // a gap, a clock that starts again, another producer: the third frame that agrees
+        Stream s; s.sound(T0, 5);
+        EXPECT(s.sound(T0 + 5000 * MS, 5) == "..rnn", "a gap of 5 s");
+        EXPECT(s.sound(100 * MS, 5) == "..Enn", "a clock from 0");
+        EXPECT(s.sound(500 * MS, 5, 1) == "..Enn", "another source");
+        const auto& st = s.p.stats();
+        EXPECT(st.stamp_jump == 2 && st.stamp_regress == 2 && st.other_source == 2 && st.epochs == 3 && st.resumed == 1, "the counts");
+        // two producers at once: the one that was there stays
+        std::string both;
+        for (int k = 0; k < 10; ++k) { both += s.give(uint64_t(1000 + 100 * k) * MS, 1); both += s.give(uint64_t(1000 + 100 * k) * MS, 0); }
+        EXPECT(both == "n.n.n.n.n.n.n.n.n.n.", "%s", both.c_str());
+        // wild stamps agree with nothing
+        std::string wild; for (uint64_t k = 1; k <= 20; ++k) wild += s.give((k * 7919 % 97) * 1000000 * MS, 1);
+        EXPECT(wild == std::string(20, '.'), "%s", wild.c_str());
+        EXPECT(s.sound(2000 * MS, 5, 1) == "nnnnn", "after them");
+    }
+    {   // three in a row are of one source, with nothing of the old stream between them, taken or not
+        Stream s; s.sound(T0, 5);
+        std::string got; for (uint64_t k = 0; k < 9; ++k) got += s.give(T0 + (5000 + 100 * k) * MS, 1 + int(k % 2));
+        EXPECT(got == ".........", "two new sources in turn: %s", got.c_str());
+        s.take = false; got.clear();
+        for (uint64_t k = 0; k < 6; ++k) { got += s.give(T0 + (450 + k) * MS); got += s.give(T0 + (9000 + 100 * k) * MS, 1); }
+        EXPECT(got == "n.n.n.n.n.n.", "%s", got.c_str());
+    }
+    {   // a frame that the consumer does not take commits nothing
+        Stream s; s.take = false;
+        EXPECT(s.sound(T0, 3) == "EEE", "nothing taken: each is the first");
+        s.take = true; EXPECT(s.sound(T0 + 300 * MS, 2, 1) == "En", "the source was not kept either");
+        s.take = false; EXPECT(s.sound(T0 + 500 * MS, 3, 1) == "nnn", "still the next");
+        s.take = true; EXPECT(s.give(T0 + 600 * MS, 1) == 'n' && s.p.stats().not_taken == 6, "an earlier stamp than the refused ones");
+        s.p.clear(); EXPECT(s.give(5) == 'E', "after clear()");
     }
 }
 
@@ -241,10 +299,12 @@ void random_mix() {
         frame::View v;
         const auto e = frame::check_frame(h, f.parts(), &v);
         (e.empty() ? taken : refused)++;
+        int passed = 0;
         frame::Pairer p(1, [](frame::Part&) {});
         p.on_header(h); p.on_chunk(0, f.ref());
-        p.pump(1000, [&](const frame::Header& hh, const std::vector<frame::Part>& pp) { frame::View w; (void)frame::check_frame(hh, pp, &w); });
+        p.pump(1000, [&](const frame::Header&, const std::vector<frame::Part>&, const frame::Delivery& d) { passed += d.view.has(1); return true; });
         p.clear();
+        EXPECT(passed == e.empty(), "mix %d: checked '%s', delivered %d", k, e.c_str(), passed);
         if (!e.empty() || k % 8) continue;
         terrain::Memory m(rig, [] { terrain::Params q; q.size = 40; return q; }());
         terrain::Frame t;
@@ -291,6 +351,7 @@ void fused_keeps_the_contract() {
 int main() {
     named();
     pairing();
+    one_wrong_frame();
     random_mix();
     fused_keeps_the_contract();
     std::printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);

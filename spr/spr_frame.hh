@@ -7,7 +7,9 @@
 //             every structural check (chunk tables == header, sizes, alignment)
 //   check() — the contract (SPR.md §8, the parts carried so far) on a View
 //   Pairer  — matches the TIPC header to its RDS chunk(s) by seq, counts gaps,
-//             unpaired halves and stamp regressions, ages out stale halves
+//             unpaired halves and stamp regressions, ages out stale halves,
+//             checks every frame, and follows the producer's clock: one wrong
+//             frame neither locks the stream nor starts a new one
 //
 // The wire layout itself is spr_wire.hh.
 
@@ -109,31 +111,60 @@ struct PairStats {
     uint64_t headers = 0, chunks = 0, paired = 0, header_gaps = 0, chunk_gaps = 0,
              unpaired = 0, stamp_regress = 0, bad_chunks = 0,
              bad_headers = 0,        // refused on arrival: a count beyond its array, or no layers
-             stale = 0,              // complete, but older than stale_ns: not delivered
-             other_source = 0;       // another SprSource than the first frame's: not delivered
+             bad_frames = 0,         // complete, but refused by check_frame: not delivered
+             stale = 0,              // complete, but published more than stale_ns ago, or ahead: not delivered
+             stamp_jump = 0,         // too far ahead of the last stamp, not confirmed yet: not delivered
+             other_source = 0,       // another SprSource, not confirmed yet: not delivered
+             not_taken = 0,          // delivered, and refused by the consumer
+             resumed = 0, epochs = 0;   // confirmed: the clock went on after a gap; a new clock or source
     std::string last_error;
 };
 
-// One Pairer serves one producer, one run and one clock. A frame whose stamp is not after the last delivered one
-// (stamp_regress), that is complete but stale, or that names another source is counted and NOT delivered. A producer
-// that restarts its clock, a replay from the start or a change of source needs clear().
+// How a delivered frame follows the last one the consumer took.
+enum class Step : uint8_t {
+    NEXT,       // the same stream, at most max_step_ns later
+    RESUMED,    // the same stream and clock after a longer gap: a memory calls resume() before it takes the frame
+    NEW_EPOCH,  // the first frame, another clock or another source: a memory calls reset() before it takes the frame
+};
+
+struct Delivery {
+    const View& view;            // of the checked frame: valid during the call
+    Step step;
+};
+
+// One Pairer serves one consumer. Every complete frame goes through check_frame, then its stamp is compared with the
+// last one the consumer TOOK, on the stream's own clock (it may be simulated: never with now_ns). Same source and at
+// most max_step_ns later: delivered. At most max_step_ns earlier, or equal: refused, the clock will pass it. Anything
+// else, further ahead, further back or another source, is not believed until `confirm` frames in a row follow each
+// other in that way; until then the old stream goes on. The confirming frame is delivered as RESUMED or NEW_EPOCH.
+// So after one wrong frame the sound ones pass again:
+//   - at once, when the wrong one was refused (broken, or its stamp more than max_step_ns off, or another source);
+//   - after at most max_step_ns, when its stamp was ahead by less than that and could not be told from a sound one;
+//   - with the confirm-th one, when the wrong one was the very first.
+struct Clock {
+    uint64_t max_step_ns = 500000000ull;   // at least 3 periods of the producer: a slower one is a gap at each frame
+    uint32_t confirm = 3;
+};
+
 class Pairer {
 public:
     static constexpr size_t kMaxHeld = 64;   // halves held of each kind; the oldest is given up beyond it
     using Release = std::function<void(Part&)>;            // give a chunk back to its reader
-    using OnFrame = std::function<void(const Header&, const std::vector<Part>&)>;
+    // true: the consumer took the frame. false: it did not, and the stream's last stamp and source stay as they were.
+    using OnFrame = std::function<bool(const Header&, const std::vector<Part>&, const Delivery&)>;
 
     // pool_bytes: the size of the transport's allocation, for a transport that hands a chunk over without its size
     // (ara::rds: size 0). Without it such a chunk is refused: its own header is no proof of how long it is.
-    Pairer(size_t n_streams, Release release, uint64_t stale_ns = 1000000000ull, uint32_t pool_bytes = 0)
-        : release_(std::move(release)), stale_ns_(stale_ns), pool_bytes_(pool_bytes), last_chunk_seq_(n_streams, 0) {}
+    Pairer(size_t n_streams, Release release, uint64_t stale_ns = 1000000000ull, uint32_t pool_bytes = 0,
+           Clock clock = Clock())
+        : release_(std::move(release)), stale_ns_(stale_ns), pool_bytes_(pool_bytes), clock_(clock), last_chunk_seq_(n_streams, 0) {}
 
     void on_header(const Header& h);
     // Takes ownership of the chunk (released after its frame, or when stale).
     // Returns false (and releases it) if it is not an SPR chunk, or is shorter than it says.
     bool on_chunk(size_t stream, const ChunkRef& c);
-    // Hand every complete, fresh frame to `f` (in seq order), then release its parts;
-    // age out what is older than stale_ns.
+    // Hand every complete, sound, fresh frame that follows to `f` (in seq order), then release its parts;
+    // age out what was published more than stale_ns ago. now_ns is on the clock of pub_ns.
     void pump(uint64_t now_ns, const OnFrame& f);
     // Release everything held and forget the last stamp, seq and source (shutdown, a new run). Keeps the counts.
     void clear();
@@ -141,16 +172,25 @@ public:
     PairStats& stats() { return st_; }
 
 private:
-    bool old(uint64_t now_ns, uint64_t pub_ns) const { return now_ns > pub_ns && now_ns - pub_ns > stale_ns_; }
+    // published too long ago, or ahead of now by as much: that is no publish time, and would never age
+    bool old(uint64_t now_ns, uint64_t pub_ns) const {
+        return (now_ns > pub_ns ? now_ns - pub_ns : pub_ns - now_ns) > stale_ns_;
+    }
+    bool follows(uint64_t stamp, uint64_t last) const { return stamp > last && stamp - last <= clock_.max_step_ns; }
+    void take(const Header& h, const std::vector<Part>& parts, uint64_t now_ns, const OnFrame& f);
     void drop(uint64_t seq);
 
     Release release_;
     uint64_t stale_ns_;
     uint32_t pool_bytes_;
-    bool have_source_ = false;
-    uint32_t source_ = 0;
+    Clock clock_;
+    struct At { uint64_t stamp = 0; uint32_t source = 0; };
+    bool started_ = false;
+    At last_;                           // the last frame the consumer took
+    At next_;                           // the last frame of a stream not confirmed yet, and how many were in a row
+    uint32_t next_n_ = 0;
     std::vector<uint64_t> last_chunk_seq_;
-    uint64_t last_hdr_seq_ = 0, last_stamp_ = 0;
+    uint64_t last_hdr_seq_ = 0;
     std::map<uint64_t, Header> headers_;
     std::map<uint64_t, std::vector<Part>> parts_;
     PairStats st_;

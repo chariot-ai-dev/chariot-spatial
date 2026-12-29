@@ -54,6 +54,7 @@ struct Params {
     double drop_min_m = 0.35;               // a height step above this is STAIRS_OR_DROP, not KERB (SPR.md: 6-35 cm)
     double max_speed_mps = 4.0, max_yaw_rate = 6.0;   // more than this (and the slack) between two frames is a jump
     double jump_slack_m = 0.3, jump_slack_rad = 0.3;
+    double max_gap_s = 2.0;                 // a stamp further ahead of the last one than this needs resume()
 };
 
 // A camera's pose: x, y from base_link's origin, z above the GROUND (base_footprint), as in the master's generated
@@ -88,11 +89,12 @@ enum class Update : uint8_t {
     BAD_STAMP,          // not finite
     REPEATED_STAMP,     // equal to the last accepted one
     BACKWARD_STAMP,     // before it: another epoch needs reset()
+    STAMP_JUMP,         // more than max_gap_s after it: a stream that really paused needs resume()
     BAD_POSE,           // not finite, or beyond 1000 km / 10000 rad
     POSE_JUMP,          // further than motion explains: a relocalisation needs reset()
     OTHER_STREAM,       // another stream key, or mono after truth (or the reverse): needs reset()
 };
-constexpr int kUpdateResults = 8;
+constexpr int kUpdateResults = 9;
 const char* to_string(Update u);
 
 // How long ago a frame DIRECTLY saw what the cell now says: frames, 0 = in the last one ... 253 (or more). The two
@@ -136,6 +138,13 @@ public:
     Update update(const Frame& f, const Pose& pose, double t, bool mono = true);
     // Forget everything, the clock and the stream too: a new run, a relocalisation, another source.
     void reset();
+    // The stream paused, and its clock really went on: the next frame may be any time after the last one. The caller
+    // says so when it has CONFIRMED it over several frames (spr_frame.hh, Pairer: Step::RESUMED), never for one frame.
+    void resume() { resumed_ = true; }
+    // The last frames were refused as POSE_JUMP and agree with each other: the chair was relocalised. The caller decides
+    // to reset(). One wrong pose never says so.
+    bool relocated() const { return far_n_ >= kConfirm; }
+    static constexpr int kConfirm = 3;
     // now: the time to judge ages at, on the clock of the stamps. A stream that stopped does not move the memory's own
     // clock, so a caller that publishes on a timer passes it. Default: the last stamp. Before the last stamp or not
     // finite: the clocks do not agree, and nothing is known.
@@ -191,7 +200,8 @@ private:
     enum Expiry : uint8_t { KEEP = 0, HEIGHT = 1, ALL = 2 };
 
     Update admit(const Frame& f, const Pose& pose, double t, bool mono) const;
-    bool jumped(const Pose& pose, double dt) const;
+    bool jumped(const Pose& pose, double dt) const { return jumped({last_x_, last_y_, last_yaw_}, pose, dt); }
+    bool jumped(const Pose& from, const Pose& to, double dt) const;
     void shift_to(double x, double y);
     void forget(double dt, double dd);
     bool fresh(const Seen& s, double now, double max_s) const {
@@ -219,6 +229,10 @@ private:
     double last_x_ = 0, last_y_ = 0, last_yaw_ = 0;
     std::vector<Cell> cells_;
     std::vector<Hazard> hazards_;
+    bool resumed_ = false;
+    int far_n_ = 0;                         // POSE_JUMPs in a row that agree, and the last one
+    Pose far_;
+    double far_t_ = 0;
     uint64_t frame_ = 0;                    // accepted frames since reset()
     uint64_t stream_ = 0;
     bool mono_ = true;

@@ -38,6 +38,8 @@ void refuses() {
         {"infinite stamp", U::BAD_STAMP, Inf, {}, true, same},
         {"the stamp again", U::REPEATED_STAMP, 100, {}, true, same},
         {"an earlier stamp", U::BACKWARD_STAMP, 90, {}, true, same},
+        {"2.1 s ahead", U::STAMP_JUMP, 102.1, {}, true, same},
+        {"1e300 s ahead", U::STAMP_JUMP, 1e300, {}, true, same},
         {"NaN x", U::BAD_POSE, 100.1, {NaN, 0, 0}, true, same},
         {"infinite y", U::BAD_POSE, 100.1, {0, -Inf, 0}, true, same},
         {"NaN yaw", U::BAD_POSE, 100.1, {0, 0, NaN}, true, same},
@@ -75,6 +77,11 @@ void refuses() {
     for (int u = 1; u < t::kUpdateResults; ++u) counted += m.count(U(u));
     CHECK(counted == bad && m.count(U::POSE_JUMP) == 2 && m.count(U::ACCEPTED) == 1);
     CHECK(m.update(wall.frame(), {0.2, 0, 0.1}, 100.1) == U::ACCEPTED);     // and it goes on
+    // a pause that is real is announced, for one frame
+    m.resume();
+    CHECK(m.update(floor.frame(), {NaN, 0, 0}, 107) == U::BAD_POSE);        // a refused frame does not use it up
+    CHECK(m.update(floor.frame(), {}, 107) == U::ACCEPTED && m.update(floor.frame(), {}, 112) == U::STAMP_JUMP);
+    CHECK(m.update(floor.frame(), {}, 107.1) == U::ACCEPTED);               // and a wrong stamp locks nothing
     // the first frame has nothing to jump from, but must be sound
     t::Memory n(kRig);
     CHECK(n.update(floor.frame(), {NaN, 0, 0}, 0) == U::BAD_POSE && !n.started());
@@ -94,6 +101,27 @@ void reset_starts_over() {
     const auto o = m.publish({5, 0, 0});
     CHECK(o.observed[A] == 0 && std::count(o.observed.begin(), o.observed.end(), 0) == 1);
     CHECK(o.observed[idx(-3.95, 0.25)] == 255);
+}
+
+// The first pose was wrong, or the chair was relocalised: three refused poses that agree say so, one never does.
+void relocated() {
+    const Scene floor = Scene().put(1.05, 0.25);
+    t::Memory m(kRig);
+    m.update(floor.frame(), {}, 0);
+    for (int k = 1; k <= 20; ++k) {                 // every second pose wild: the good ones go on
+        CHECK(m.update(floor.frame(), {500.0 + 100 * k, 0, 0}, 0.1 * k - 0.05) == U::POSE_JUMP && !m.relocated());
+        CHECK(m.update(floor.frame(), {}, 0.1 * k) == U::ACCEPTED);
+    }
+    for (int k = 1; k <= 9; ++k) CHECK(m.update(floor.frame(), {100.0 * k, 0, 0}, 2 + 0.1 * k) == U::POSE_JUMP && !m.relocated());
+    const t::Pose there{-40, 7, 1};
+    for (int k = 1; k <= 6; ++k) {                  // the same wild pose, two of three: not in a row
+        const bool good = k % 3 == 0;
+        CHECK(m.update(floor.frame(), good ? t::Pose{} : there, 2.9 + 0.01 * k) == (good ? U::ACCEPTED : U::POSE_JUMP) && !m.relocated());
+    }
+    for (int k = 1; k <= 3; ++k) { CHECK(!m.relocated()); CHECK(m.update(floor.frame(), there, 3 + 0.1 * k) == U::POSE_JUMP); }
+    CHECK(m.relocated());
+    m.reset();
+    CHECK(!m.relocated() && m.update(floor.frame(), there, 3.3) == U::ACCEPTED);
 }
 
 void publish_is_guarded() {
@@ -139,7 +167,7 @@ void random_frames() {
             if (pick(5)) f.elevation_conf = b[7].data();
             if (pick(5)) f.step = st.data();
             p.x += 0.01 * (pick(41) - 20); p.y += 0.01 * (pick(41) - 20); p.yaw += 0.01 * (pick(41) - 20);
-            time += pick(10) ? 0.1 : 8.0;
+            if (pick(10)) time += 0.1; else { time += 8.0; m.resume(); }
             t::Pose q = p; double at = time;
             switch (pick(12)) {
                 case 0: q.x = odd[pick(8)]; break;
@@ -181,7 +209,7 @@ void random_frames() {
                         lost += plain_floor(o, size_t(fy) * size_t(o.size) + size_t(fx));
                     }
                 CHECKF(lost == 0, "run %d frame %d: %d", run, k, lost);
-            } else if (std::isfinite(at) && at > time) time = at;
+            }
         }
     }
     std::printf("random frames: %llu taken, %llu refused\n", (unsigned long long)taken, (unsigned long long)refused);
@@ -193,6 +221,7 @@ void random_frames() {
 int main() {
     refuses();
     reset_starts_over();
+    relocated();
     publish_is_guarded();
     random_frames();
     return finish("spr_terrain_admission_test");
