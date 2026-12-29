@@ -104,6 +104,18 @@ Out out = map.memory().publish(pose_now, 0, 0, now);        // now: s, on the cl
   - It must be **one** odometry frame, with an epoch that changes at every relocalisation or correction. The contract carries neither the bound nor the epoch today.
 - **A doorway is not to be judged on this map.** It makes openings narrower: a cell of 10 cm that holds a bit of the frame is frame, and a turned grid of 10 cm costs again. For a doorway of 0.85 m, drawn frames gave a published free width of 0.80 m on a straight, aligned approach and 0.60 m at other fixed headings. The median was 0.42 m over one family of approaches that drive and turn. That is a figure of this family, not a limit. A doorway mode must start from the checked, fresh native frame.
 - D10 makes things larger at an odd heading or position: an object 0.4 m wide is shown about 0.6 m wide. At an aligned pose it keeps its size.
-- **Rows between sparse points stay unknown.** Far from the camera a pixel's rows are more than 10 cm apart on the floor. A chair that stands still never sees the cells between them directly, so they are not clear. Driving fills them.
+- **Rows between sparse points stay unknown.** Far from the camera a pixel's rows are more than 10 cm apart on the floor. A chair that stands still never sees the cells between them directly, so they are not clear. Driving fills them only when the rows fall on new places. Far ahead that depends on the sampling, the heading in the odometry grid and the distance driven per frame. A drawn flat plane, two front cameras (100 degrees, 0.66 m high, pitched down 15), direct hits only, 10 Hz, strip 0.8 m wide, share of clear cells at **3.5 to 5 m**:
+
+  | samples across the image | heading | standing | 0.1 m/s | 0.3 m/s | 0.5 m/s | 0.8 m/s | 1 m/s |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 48 | 0 | 17 % | 37 % | 87 % | 100 % | 100 % | 100 % |
+  | 48 | 17, 45 | 0 | 0 | 0 | 0 | 0 | 0 |
+  | 96 | 0 | 42 % | 95 % | 100 % | 100 % | 100 % | 100 % |
+  | 96 | 17 | 0 | 61 % | 100 % | 100 % | 96 % | 0 |
+  | 96 | 45 | 0 | 60 % | 100 % | 100 % | 92 % | 0 |
+  | 192 | 0 | 75 % | 100 % | 100 % | 100 % | 100 % | 100 % |
+  | 192 | 17, 45 | 5 % | 100 % | 100 % | 100 % | 100 % | 90 % |
+
+  The heading of the odometry frame is arbitrary, so plan with the turned rows. A producer that is to clear floor at 5 m at walking speed needs about 192 samples across 100 degrees. Clear cells there can be up to 6 s old at 0.1 m/s: read `AGE`.
 - `update` cannot check how long the planes are: pass those of a checked `frame::View`.
 - The numbers are choices, not measurements: none was tuned on recordings of real cameras.
