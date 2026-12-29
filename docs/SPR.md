@@ -180,15 +180,8 @@ convention, but the packet check takes it: the cell warns and never clears, and 
 A consumer that clears space needs `points`: without the layer a splat cannot be told from a hit, so the terrain memory
 then warns but clears nothing.
 
-**What counts as direct ground from a camera.** One pixel gives one point: the pixel is classified as floor, its ray meets
-the ground **inside this cell**, and that place is right to 2.5 cm in the chair's frame at the capture stamp. The bound
-takes in everything between the pixel and the cell: the error of the range or of the ground plane, extrinsics, pitch and
-roll at the capture, the stamp. The localisation error since then comes out of the same 2.5 cm (`terrain/README.md`,
-Limits). `points` counts these pixels, and the ground bit of `height_band` is set. Not direct,
-and so `points` 0 or an unseen cell: the pixel's footprint beyond its cell, a neighbour's or an interpolated value, and a
-cell that was looked up in the image (the `gather` lift, a BEV network), whatever class it got. A camera at a height h
-that puts its floor pixels on a plane misses by (d² + h²)/h per radian of pitch: at 0.66 m the 2.5 cm allow 0.21 degrees
-at 2 m, 0.07 at 3.5 m and 0.04 at 5 m. A producer that cannot hold this at a range sends `points` 0 there.
+**What counts as a direct point**: a lifted point of the frame that lands in the cell, counted per cell by the producer, with
+the splat off. A cell that was looked up in the image (the `gather` lift, a BEV network) has none.
 
 HYBRID (SprTruth `hybrid_ground`, source = perception only; a SIL workaround, not a product mode): the truth rig
 (`/<hybrid_prefix>/dep_*, sem_*`) of the same capture is rendered too; a cell the truth calls ground (floor, kerb,

@@ -8,7 +8,7 @@ Spatial representation: SPR libraries, terrain, stereo.
 | Governing docs | [CH-DES-003-spatial-representation](https://github.com/chariot-ai-dev/chariot-docs/blob/main/design/CH-DES-003-spatial-representation.md) |
 | Layout decision | [ADR-005](https://github.com/chariot-ai-dev/chariot-docs/blob/main/adr/ADR-005-repository-layout-and-locks.md), [CH-ARC-002](https://github.com/chariot-ai-dev/chariot-docs/blob/main/architecture/CH-ARC-002-platform-and-repositories.md) |
 | Prototype provenance | spr@5dd0c62 (SPR core, terrain; history kept); still to come: SprStereo, the consumer nodes, road/core/odom_history.hh, planner RangeTracker |
-| Status | SPR core and terrain migrated; see [MIGRATION.md](MIGRATION.md). Stereo is deferred (host OpenCV). The terrain map is for **exact scenes only** (simulated or drawn): it does not account for the error of a real camera ([terrain/README.md](terrain/README.md), Limits). |
+| Status | SPR core and terrain migrated; see [MIGRATION.md](MIGRATION.md). Stereo is deferred (host OpenCV). |
 
 ## Layout
 
@@ -19,7 +19,7 @@ Spatial representation: SPR libraries, terrain, stereo.
 | `stereo/` | SprStereo and range tracking: not migrated yet (it builds against the host's OpenCV) |
 | `objects3d/` | reference implementation (Python, not built): static side objects from masks and odometry |
 | `test/` | unit and contract tests; `spr_vt02_test` is VT-02 for the SPR consumer |
-| `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly), `GROUND-ERROR.md` (proposal: the error of a floor point) |
+| `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly) |
 
 ## Rules
 

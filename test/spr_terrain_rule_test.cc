@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
-#include <stdexcept>
 
 using namespace map_fixture;
 
@@ -545,60 +544,6 @@ void recovery() {
     }
 }
 
-// Without a frame for more than 0.5 s, for whatever reason, the published grid shows no clear cell and keeps its warnings.
-void blind() {
-    const size_t P = idx(3.05, AY), W = idx(4.05, AY);
-    const Scene view = strip().put(3.05, AY, hazard(9)).put(4.05, AY, hazard(5));
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    const auto clear_cells = [](const t::Grid& g) { return std::count_if(g.out.cls.begin(), g.out.cls.end(), [](uint8_t v) { return v == 1 || v == 4; }); };
-    enum { NOTHING, REFUSED, LATE };
-    for (int how : {NOTHING, REFUSED, LATE}) {
-        Chain c;
-        CHECK(c.map.publish({}, 1).sight == t::Sight::NEVER && !c.map.publish({}, 1).valid());
-        for (int k = 0; k < 8; ++k) CHECK(c.send(view, {}, 0.1 * k));
-        const double last = Chain::on_map_clock(0.7);
-        const auto at = [&](double time) { return c.map.publish({}, Chain::on_map_clock(time)); };
-        CHECK(at(0.7).valid() && at(0.7).out.cls[A] == 1 && at(0.7).epoch == c.map.epoch());
-        for (int n = 1; n <= 30; ++n) {
-            const double time = 0.7 + 0.1 * n;
-            if (how == REFUSED) CHECK(!c.send(view, {nan, 0, 0}, time));
-            const double taken = how == LATE ? time - 0.6 : 0.7;    // the first late frame is a repetition
-            if (how == LATE && n > 6) CHECKF(c.send(view, {}, taken), "late, %d", n);
-            const auto g = at(time);
-            const bool live = n <= 5;
-            CHECKF(g.valid() == live, "%d: frame %d", how, n);
-            CHECK(g.sight == (live ? t::Sight::LIVE : how == REFUSED ? t::Sight::REFUSED : t::Sight::STALE));
-            CHECK(how == LATE || std::fabs(g.last_taken - last) < 1e-6);
-            CHECK(g.refused == (how == REFUSED ? uint64_t(n) : 0));
-            CHECKF((clear_cells(g) > 0) == live, "%d clear cells after %d", int(clear_cells(g)), n);
-            SHOWS(g.out, W, 5);
-            SHOWS(g.out, P, how == LATE || n <= 20 ? 9 : 0);        // a person not seen for 2 s is unknown, not floor
-            if (!live) CHECK(unknown(g.out, A) && g.out.elevation[A] == NOEL && g.out.step[A] == -128 && g.out.elevation_conf[A] == 0 && g.out.sigma[A] == 255 && !(g.out.height_band[A] & 1));
-        }
-        CHECK(c.map.objects(1, Chain::on_map_clock(3.7)).size() >= 1);
-        // the floor comes back with the next frame taken: the first after refused ones, the third after a gap
-        const int need = how == REFUSED ? 1 : 3;
-        for (int k = 1; k <= need; ++k) { const bool ok = c.send(view, {}, 3.7 + 0.1 * k); CHECKF(ok == (k == need), "%d: recovery %d", how, k); CHECK(at(3.7 + 0.1 * k).valid() == ok); }
-        const auto g = at(3.7 + 0.1 * need);
-        SHOWS(g.out, A, 1); SHOWS(g.out, P, 9); CHECK(g.refused == 0);
-    }
-    Chain c;                                            // without a sound time there is no grid
-    for (int k = 0; k < 8; ++k) CHECK(c.send(view, {}, 0.1 * k));
-    for (double now : {nan, 0.0, Chain::on_map_clock(0.6), std::numeric_limits<double>::infinity()}) {
-        const auto g = c.map.publish({}, now);
-        CHECK(g.sight == t::Sight::NO_TIME && !g.valid() && std::all_of(g.out.observed.begin(), g.out.observed.end(), [](uint8_t v) { return v == 255; }));
-    }
-    c.map.clear(); CHECK(c.map.publish({}, Chain::on_map_clock(0.7)).sight == t::Sight::NEVER);
-    t::Params p; p.blind_s = 0.2;                       // another limit
-    Chain d(kRig, p);
-    CHECK(d.send(view, {}, 0) && d.map.publish({}, Chain::on_map_clock(0.2)).valid() && !d.map.publish({}, Chain::on_map_clock(0.21)).valid());
-    for (double bad : {0.0, -1.0, 2.1, nan}) {
-        p.blind_s = bad; bool thrown = false;
-        try { Chain e(kRig, p); } catch (const std::invalid_argument&) { thrown = true; }
-        CHECKF(thrown, "blind_s %g", bad);
-    }
-}
-
 // The evidence while every frame is refused: it stays, older by the time that passed, and goes when its time is over.
 void refusals() {
     Chain c;
@@ -619,6 +564,8 @@ void refusals() {
         }
         CHECKF(c.map.refused() == uint64_t(n), "%d refused, counted %llu", n, (unsigned long long)c.map.refused());
         CHECK(std::fabs(c.map.last_taken() - last) < 1e-6);
+        const auto g = c.map.publish({}, Chain::on_map_clock(time));       // every grid carries both
+        CHECK(g.refused == uint64_t(n) && std::fabs(g.last_taken - last) < 1e-6 && g.epoch == c.map.epoch() && g.out.cls == at(time).cls && g.out.age == at(time).age);
         if (n == 1 || n == 19 || n == 199) {
             const auto o = at(time);
             SHOWS(o, A, 1); SHOWS(o, W, 5); CHECKF(o.age[A] == n && o.age[W] == n, "age %d after %d", o.age[A], n);
@@ -631,6 +578,10 @@ void refusals() {
         }
     }
     CHECK(c.map.refused() == 210);
+    for (double now : {nan, 0.0, Chain::on_map_clock(0.6)}) {     // without a sound time there is nothing
+        const auto g = c.map.publish({}, now);
+        CHECK(std::all_of(g.out.observed.begin(), g.out.observed.end(), [](uint8_t v) { return v == 255; }));
+    }
     c.map.clear(); CHECK(c.map.refused() == 0 && std::isnan(c.map.last_taken()));
     CHECK(c.send(strip(), {}, 22) && c.map.refused() == 0);
 }
@@ -717,7 +668,6 @@ int main() {
     the_edge();
     scores_and_steps();
     transactions();
-    blind();
     refusals();
     registration();
     recovery();

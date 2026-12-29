@@ -16,22 +16,14 @@
 
 namespace ara::spr::terrain {
 
-// Whether a frame young enough stands behind a published grid.
-enum class Sight : uint8_t {
-    LIVE,       // yes
-    NEVER,      // none was taken since the start, or clear()
-    REFUSED,    // none for more than Params::blind_s, and what came since was refused
-    STALE,      // none for that long: no frame came, or only late ones
-    NO_TIME,    // `now` is not finite, or lies before the last frame: nothing is shown
-};
-
+// The grid, and what it does not show by itself: whether frames still come. While they are refused or missing the grid stays
+// as it was, floor too, and only its ages grow (evidence goes after 20 s, a mover after 2 s). When that is a fault is
+// decided by the reader, not here.
 struct Grid {
-    Out out;                // when not LIVE: no clear cell. What was clear is unknown. The warnings stay until they expire
-    Sight sight = Sight::NEVER;
-    double last_taken = 0;  // the stamp of the last frame taken, s; NaN: none
+    Out out;
+    double last_taken = std::numeric_limits<double>::quiet_NaN();   // the stamp of the last frame taken, s; NaN: none
     uint64_t refused = 0;   // packets and frames refused since
     uint64_t epoch = 0;     // Map::epoch()
-    bool valid() const { return sight == Sight::LIVE; }
 };
 
 class Map {
@@ -40,7 +32,7 @@ public:
     using PoseAt = std::function<bool(const frame::Header&, Pose&)>;
 
     // params.cadence is the producer's period, for the pairer and the memory alike. The rest is the pairer's.
-    // Throws std::invalid_argument as Memory does, and for a blind_s outside 0 to 2 s.
+    // Throws std::invalid_argument as Memory does.
     Map(std::vector<Cam> rig, Params params, size_t n_streams, frame::Pairer::Release release,
         uint64_t stale_ns = 1000000000ull, uint32_t pool_bytes = 0);
 
@@ -52,10 +44,10 @@ public:
     // taken: the old floor cannot be published at the same numbers in a new frame of coordinates.
     void clear();
 
-    // The grid around a pose at the PRESENT time, s, on the clock of the stamps. There is no way to publish without it:
-    // a map that no frame reaches must not go on showing clear floor. res, size: 0 for the default.
+    // The grid around a pose at the PRESENT time, s, on the clock of the stamps. Without a sound `now`, not before the last
+    // frame, it is empty. res, size: 0 for the default.
     Grid publish(const Pose& pose, double now, double res = 0, int size = 0) const;
-    // The still obstacles at that time. They are warnings, and do not depend on sight.
+    // The still obstacles at that time.
     std::vector<Object> objects(int min_cells, double now) const { return map_->objects(min_cells, now); }
     // In which frame of coordinates the map is: a new value with every new map (the first frame, a new epoch, a relocation)
     // and with clear(). A pose, or what was read from the map, belongs to the epoch it was made for.
