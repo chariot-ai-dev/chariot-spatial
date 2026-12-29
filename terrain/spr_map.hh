@@ -29,11 +29,15 @@ public:
     bool on_chunk(size_t stream, const frame::ChunkRef& c) { return pairer_.on_chunk(stream, c); }
     // Take every complete frame that follows. now_ns is on the clock of pub_ns.
     void pump(uint64_t now_ns, const PoseAt& pose_at);
-    // A new run, by the caller's word: the packets held go, and the next frame starts a new map.
-    void clear() { pairer_.clear(); }
+    // A new run, by the caller's word: the packets held go, and so does the map. memory() knows nothing until a frame is
+    // taken: the old floor cannot be published at the same numbers in a new frame of coordinates.
+    void clear();
 
-    // The last accepted map. The reference holds until the next pump().
+    // The last accepted map. The reference holds until the next pump() or clear().
     const Memory& memory() const { return *map_; }
+    // In which frame of coordinates memory() is: a new value with every new map (the first frame, a new epoch, a relocation)
+    // and with clear(). A pose, or what was read from the map, belongs to the epoch it was made for.
+    uint64_t epoch() const { return epoch_; }
     frame::PairStats& stats() { return pairer_.stats(); }
     uint64_t count(Update u) const { return counts_[size_t(u)]; }   // the memory's answers, over all maps
     uint64_t relocations() const { return relocations_; }
@@ -50,7 +54,7 @@ private:
     std::unique_ptr<Memory> map_;
     frame::Pairer pairer_;
     uint64_t counts_[kUpdateResults] = {};
-    uint64_t relocations_ = 0, unproven_ = 0;
+    uint64_t relocations_ = 0, unproven_ = 0, epoch_ = 0;
 };
 
 }  // namespace ara::spr::terrain

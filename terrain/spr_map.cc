@@ -30,8 +30,14 @@ void Map::pump(uint64_t now_ns, const PoseAt& pose_at) {
 Update Map::start_over(const Frame& f, const Pose& pose, double t, bool mono) {
     auto next = std::make_unique<Memory>(rig_, params_);
     const Update u = next->update(f, pose, t, mono);
-    if (u == Update::ACCEPTED) map_ = std::move(next);
+    if (u == Update::ACCEPTED) { map_ = std::move(next); ++epoch_; }
     return u;
+}
+
+void Map::clear() {
+    pairer_.clear();
+    map_ = std::make_unique<Memory>(rig_, params_);
+    ++epoch_;
 }
 
 bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& pose_at) {

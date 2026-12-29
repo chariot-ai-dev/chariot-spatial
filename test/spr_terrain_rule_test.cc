@@ -512,6 +512,34 @@ void recovery() {
     }
 }
 
+// A reset declared by the caller, and the token that says in which frame of coordinates the map is.
+void declared_reset() {
+    Chain c;
+    const t::Pose bad{std::numeric_limits<double>::quiet_NaN(), 0, 0}, there{30, 0, 0};
+    const uint64_t none_yet = c.map.epoch();
+    CHECK(c.send(one(AX, AY, ground()), {}, 0));
+    const uint64_t first = c.map.epoch();
+    CHECK(first != none_yet);
+    SHOWS(c.map.memory().publish({}), A, 1);
+    c.map.clear();
+    const uint64_t cleared = c.map.epoch();
+    CHECK(cleared != first && !c.map.memory().started());
+    auto dark = [&] { const auto o = c.map.memory().publish({}); return std::all_of(o.observed.begin(), o.observed.end(), [](uint8_t v) { return v == 255; }) && c.map.memory().objects(1).empty(); };
+    CHECK(dark());
+    CHECK(!c.send(one(AX, AY, ground()), bad, 0.1));        // the first frame of the new run has no pose
+    CHECK(dark() && c.map.epoch() == cleared);              // the old floor is not shown at the same numbers
+    CHECK(c.send(one(AX, AY, hazard(5)), {}, 0.2));
+    CHECK(c.map.epoch() != cleared && c.map.epoch() != first);
+    SHOWS(c.map.memory().publish({}), A, 5);
+    const uint64_t second = c.map.epoch();
+    CHECK(c.send(none, {}, 0.3) && c.map.epoch() == second);
+    c.send(none, there, 0.35); c.send(none, there, 0.4); CHECK(c.map.epoch() == second);
+    CHECK(c.send(none, there, 0.45) && c.map.epoch() != second);        // a relocation
+    const uint64_t third = c.map.epoch();
+    c.send(none, {}, 0.5, 1); c.send(none, {}, 0.55, 1); CHECK(c.map.epoch() == third);
+    CHECK(c.send(none, {}, 0.6, 1) && c.map.epoch() != third);          // another source
+}
+
 // One setting for the pairer and the memory: a slow producer's frames are all taken, and so is the next after a loss.
 void cadence() {
     for (double period : {0.02, 0.1, 0.6, 1.0}) {
@@ -538,6 +566,7 @@ int main() {
     scores_and_steps();
     transactions();
     recovery();
+    declared_reset();
     cadence();
     return finish("spr_terrain_rule_test");
 }
