@@ -86,6 +86,8 @@ static Frame build(const std::vector<L>& layers, uint32_t hv = wire::kVersion, u
         d.layer = static_cast<system_spr_SprLayer>(layers[i].id);
         d.dtype = static_cast<system_spr_SprDtype>(layers[i].dtype & 0xff);
         d.unknown = layers[i].unknown;
+        if (const auto* def = wire::layer_def(layers[i].id)) { d.scale = def->scale; d.offset = def->offset; }
+        else d.scale = 1.0f;
         d.offset_bytes = tab[i].offset_bytes;
         d.size_bytes = tab[i].size_bytes;
         // d.channels: P2

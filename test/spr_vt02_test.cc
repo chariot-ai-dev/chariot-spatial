@@ -59,7 +59,7 @@ constexpr uint32_t W = 160, H = 160;
 constexpr float RES = 0.10f, OX = -7.95f, OY = -7.95f;
 constexpr uint64_t SEQ = 41, STAMP = 1'798'000'000'000'000'000ull;   // CLOCK_REALTIME, late 2026
 constexpr uint32_t L_OBSERVED = 1, L_CLASS = 2, L_STEP = 9;
-constexpr uint8_t SEEN = 0, UNSEEN = 255, FLOOR = 1, PERSON = 5;
+constexpr uint8_t SEEN = 0, UNSEEN = 255, FLOOR = 1, PERSON = 9;
 // The known cell, off the origin: base_link (2.35 m ahead, 1.15 m right) = cell (103, 68).
 constexpr float KX = 2.35f, KY = -1.15f;
 constexpr uint32_t KIX = 103, KIY = 68;
@@ -113,7 +113,7 @@ Frame build(uint32_t w = W, uint32_t hh = H) {
         auto& d = h.layers[h.layers_count++];
         d.layer = static_cast<system_spr_SprLayer>(layers[j].id);
         d.dtype = static_cast<system_spr_SprDtype>(layers[j].dtype);
-        d.scale = 1.0f;
+        d.scale = layers[j].id == L_STEP ? 0.01f : 1.0f;   // SPR.md: the step is in cm
         d.unknown = layers[j].unknown;
         d.offset_bytes = off[j];
         d.size_bytes = CELLS;

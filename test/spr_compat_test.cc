@@ -138,7 +138,8 @@ Frame build(uint32_t version, const std::vector<LayerSpec>& extra, uint8_t class
             auto& d = h.layers[h.layers_count++];
             d.layer = static_cast<system_spr_SprLayer>(s->id);
             d.dtype = static_cast<system_spr_SprDtype>(s->dtype_code);
-            d.scale = 1.0f;
+            const auto* def = wire::layer_def(s->id);
+            d.scale = def ? def->scale : 1.0f;
             d.offset = 0.0f;
             d.unknown = s->unknown;
             d.offset_bytes = off[j];
