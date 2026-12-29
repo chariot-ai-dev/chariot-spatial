@@ -15,7 +15,7 @@ Spatial representation: SPR libraries, terrain, stereo.
 | Path | Purpose |
 |---|---|
 | `spr/` | pure SPR library (allowlisted for perception, motion, hmi): `spr_wire` the chunk layout; `spr_frame` the frame view, its structural and contract checks, the header/chunk pairer; `spr_grid` cells and base_link metres both ways; `spr_range` the range-set checker |
-| `terrain/` | `spr_terrain`: the terrain memory library (the SprTerrain node and odometry history come later) |
+| `terrain/` | `spr_terrain`: the terrain memory library (the SprTerrain node and odometry history come later). **Interface change (2026-12-29):** there is no default rig. `Memory` takes the camera poses from its caller and throws `std::invalid_argument` on an empty rig or a pose that is not finite |
 | `stereo/` | SprStereo and range tracking: not migrated yet (it builds against the host's OpenCV) |
 | `test/` | unit and contract tests; `spr_vt02_test` is VT-02 for the SPR consumer |
 | `docs/` | `SPR.md` (the representation), `SPR-EXTENSIONS.md` (how it grows compatibly) |

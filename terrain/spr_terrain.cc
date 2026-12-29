@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace ara::spr::terrain {
 
@@ -53,12 +54,11 @@ double round_half_even(double v) { return std::nearbyint(v); }   // np.round (FE
 
 }  // namespace
 
-std::vector<Cam> default_rig() {
-    return {{0.36, 0.28, 0.75, 25, -15}, {0.36, -0.28, 0.75, -25, -15},
-            {0.05, 0.24, 0.95, 140, -15}, {0.05, -0.24, 0.95, -140, -15}};
-}
-
 Memory::Memory(std::vector<Cam> rig, Params p) : rig_(std::move(rig)), p_(p) {
+    if (rig_.empty()) throw std::invalid_argument("terrain::Memory: no cameras");
+    for (const auto& c : rig_)
+        for (double v : {c.x, c.y, c.z, c.yaw_deg, c.pitch_deg})
+            if (!std::isfinite(v)) throw std::invalid_argument("terrain::Memory: a camera pose is not finite");
     const size_t n = N();
     prec_.assign(n, 0.0); pm_.assign(n, 0.0); bias2_.assign(n, 0.0); bw_.assign(n, 0.0); w_.assign(n, 0.0);
     t_seen_.assign(n, -kInf); d_seen_.assign(n, -kInf); t_mover_.assign(n, -kInf);

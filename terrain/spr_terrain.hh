@@ -41,8 +41,9 @@ struct Params {
     double mono_weight = 1.0, truth_weight = 1.0;
 };
 
+// A camera's pose: x, y from base_link's origin, z above the GROUND (base_footprint), as in the master's generated
+// config/geometry/cameras/rig_poses.json. The order is the bit order of the frame's `cams` layer: fl, fr, rl, rr.
 struct Cam { double x, y, z, yaw_deg, pitch_deg; };
-std::vector<Cam> default_rig();             // = the reference's Rig(): fl, fr, rl, rr
 
 // One SPR frame in base_link: the planes (row-major [height][width]); points / sigma_z / cams may be null.
 struct Frame {
@@ -79,7 +80,9 @@ struct Object { double cx, cy, half_x, half_y; int cells; };
 
 class Memory {
 public:
-    explicit Memory(std::vector<Cam> rig = default_rig(), Params p = Params());
+    // rig: the cameras that took the frames. A replay passes the rig of its RECORDING, not the chair's current one.
+    // There is no default. An empty rig or a value that is not finite throws std::invalid_argument.
+    explicit Memory(std::vector<Cam> rig, Params p = Params());
     // pose AT THE CAPTURE STAMP, t = that stamp (s); mono: the reference's source "mono" (else truth)
     void update(const Frame& f, const Pose& pose, double t, bool mono = true);
     Fused fused() const;
