@@ -16,6 +16,13 @@ double decimal(float f) {
         if (const double d = std::round(double(f) * unit) / unit; float(d) == f) return d;
     return double(f);
 }
+
+bool obstacle_without_point(const Frame& f) {
+    if (!f.points) return false;
+    for (size_t i = 0; i < size_t(f.width) * f.height; ++i)
+        if (f.observed[i] == 0 && f.points[i] == 0 && (f.cls[i] < 1 || f.cls[i] > 4)) return true;
+    return false;
+}
 }  // namespace
 
 Map::Map(std::vector<Cam> rig, Params params, size_t n_streams, frame::Pairer::Release release, uint64_t stale_ns, uint32_t pool_bytes)
@@ -38,6 +45,8 @@ void Map::clear() {
     pairer_.clear();
     map_ = std::make_unique<Memory>(rig_, params_);
     ++epoch_;
+    refused_before_ = pairer_.stats().refused();
+    last_taken_ = std::numeric_limits<double>::quiet_NaN();
 }
 
 bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& pose_at) {
@@ -68,8 +77,12 @@ bool Map::take(const frame::Header& h, const frame::Delivery& d, const PoseAt& p
         }
     }
     ++counts_[size_t(u)];
-    unproven_ += u == Update::ACCEPTED && !f.points;
-    return u == Update::ACCEPTED;
+    if (u != Update::ACCEPTED) return false;
+    unproven_ += !f.points;
+    unsupported_ += obstacle_without_point(f);
+    refused_before_ = pairer_.stats().refused();
+    last_taken_ = t;
+    return true;
 }
 
 }  // namespace ara::spr::terrain

@@ -10,6 +10,7 @@
 #include "terrain/spr_terrain.hh"
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -44,6 +45,16 @@ public:
     // Frames taken without the layer POINTS. They can warn but clear nothing: a producer that sends no other leaves the
     // whole map unknown (SprTruth needs memory_layers = true and lift = scatter).
     uint64_t unproven() const { return unproven_; }
+    // Frames taken with an obstacle or an unresolved view of POINTS 0. The convention (docs/SPR.md) gives POINTS 0 to
+    // splats of ground only, so the producer is wrong. The cell still warns, and as every cell without a point clears nothing.
+    uint64_t unsupported() const { return unsupported_; }
+
+    // While frames are refused or do not come, memory() stays the last accepted map: it does not show what they saw. Its
+    // evidence ages only by the `now` of publish(). A consumer needs these two beside the grid.
+    // Packets and frames refused since the last frame taken, by whatever check. 0: the newest one counts.
+    uint64_t refused() const { return pairer_.stats().refused() - refused_before_; }
+    // The stamp of the last frame taken, s. NaN: none since the start or clear().
+    double last_taken() const { return last_taken_; }
 
 private:
     bool take(const frame::Header& h, const frame::Delivery& d, const PoseAt& pose_at);
@@ -54,7 +65,8 @@ private:
     std::unique_ptr<Memory> map_;
     frame::Pairer pairer_;
     uint64_t counts_[kUpdateResults] = {};
-    uint64_t relocations_ = 0, unproven_ = 0, epoch_ = 0;
+    uint64_t relocations_ = 0, unproven_ = 0, unsupported_ = 0, epoch_ = 0, refused_before_ = 0;
+    double last_taken_ = std::numeric_limits<double>::quiet_NaN();
 };
 
 }  // namespace ara::spr::terrain

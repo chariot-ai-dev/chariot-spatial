@@ -214,11 +214,6 @@ std::string check(const Header& h, const View& v, const std::vector<uint32_t>& r
                        std::to_string(i) + " without zero confidence";
         }
     }
-    // POINTS 0 on a seen cell means: filled by the footprint splat, which shows ground only (and the steps in it)
-    if (v.has(14) && v.has(2))
-        for (uint32_t i = 0; i < cells; ++i)
-            if (obs[i] == 0 && v.plane[14][i] == 0 && (v.plane[2][i] < 1 || v.plane[2][i] > 4))
-                return "cell " + std::to_string(i) + " of class " + std::to_string(v.plane[2][i]) + " without a direct point";
     return "";
 }
 

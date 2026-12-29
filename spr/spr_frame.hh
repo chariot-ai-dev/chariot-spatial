@@ -119,6 +119,9 @@ struct PairStats {
              not_taken = 0,          // delivered, and refused by the consumer
              resumed = 0, epochs = 0;   // confirmed: the clock went on after a gap; a new clock or source
     std::string last_error;
+
+    // every packet or frame that came and was not taken; what never came is not in it
+    uint64_t refused() const { return bad_headers + bad_chunks + bad_frames + stale + stamp_regress + stamp_jump + other_source + not_taken; }
 };
 
 // How a delivered frame follows the last one the consumer took.
@@ -172,6 +175,7 @@ public:
     void clear();
 
     PairStats& stats() { return st_; }
+    const PairStats& stats() const { return st_; }
 
 private:
     // published too long ago, or ahead of now by as much: that is no publish time, and would never age

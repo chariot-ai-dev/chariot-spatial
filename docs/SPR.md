@@ -175,9 +175,19 @@ point, the cells its pixel covers on the ground, but only cells no direct point 
 (design TERRAIN-MEMORY.md) SprTruth `memory_layers` adds layers 14 `points` (the cell's DIRECT points, u8; 0 on an
 observed cell = splat-only), 15 `sigma_z` (u8 cm: the direct points' z spread + the model's range sigma on z, 255 =
 none), 16 `cams` (u8 bit set of the cameras, rig order); off: the chunk is unchanged. The splat shows ground only: a
-cell with `points` 0 has a class of 1 to 4 (KERB and DROP from the step between cells), and the check refuses another.
+cell with `points` 0 has a class of 1 to 4 (KERB and DROP from the step between cells). Another class there breaks the
+convention, but the packet check takes it: the cell warns and never clears, and `terrain::Map` counts such frames.
 A consumer that clears space needs `points`: without the layer a splat cannot be told from a hit, so the terrain memory
-then warns but clears nothing. The `gather` lift counts no direct points and is no input for it.
+then warns but clears nothing.
+
+**What counts as direct ground from a camera.** One pixel gives one point: the pixel is classified as floor, its ray meets
+the ground **inside this cell**, and that place is right to 2.5 cm in the chair's frame at the capture stamp. The bound
+takes in everything between the pixel and the cell: the error of the range or of the ground plane, extrinsics, pitch and
+roll at the capture, the stamp. `points` counts these pixels, and the ground bit of `height_band` is set. Not direct,
+and so `points` 0 or an unseen cell: the pixel's footprint beyond its cell, a neighbour's or an interpolated value, and a
+cell that was looked up in the image (the `gather` lift, a BEV network), whatever class it got. A camera at a height h
+that puts its floor pixels on a plane misses by (d² + h²)/h per radian of pitch: at 0.66 m the 2.5 cm allow 0.21 degrees
+at 2 m, 0.07 at 3.5 m and 0.04 at 5 m. A producer that cannot hold this at a range sends `points` 0 there.
 
 HYBRID (SprTruth `hybrid_ground`, source = perception only; a SIL workaround, not a product mode): the truth rig
 (`/<hybrid_prefix>/dep_*, sem_*`) of the same capture is rendered too; a cell the truth calls ground (floor, kerb,

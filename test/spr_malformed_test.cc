@@ -59,10 +59,6 @@ void named() {
         {"class probability 256", [](Frame& f) { f.h->objects[0].class_probs_count = 1; f.h->objects[0].class_probs[0] = 256; }},
         {"NaN boundary height", [](Frame& f) { f.h->boundaries[0].height_m = NaN; }},
         {"points on an unseen cell", [](Frame& f) { f.plane(7)[3] = 1; }, "unseen"},
-        {"a wall without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 5; }, "without a direct point"},
-        {"a person without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 9; }, "without a direct point"},
-        {"a later class without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 14; }, "without a direct point"},
-        {"class unknown without a direct point", [](Frame& f) { f.plane(7)[W] = 0; f.plane(1)[W] = 0; f.plane(2)[W] = 0; }, "without a direct point"},
         {"sigma_z on an unseen cell", [](Frame& f) { f.plane(8)[3] = 1; }, "unseen"},
         {"cams on an unseen cell", [](Frame& f) { f.plane(9)[3] = 1; }, "unseen"},
         {"elev_sigma on an unseen cell", [](Frame& f) { f.plane(10)[3] = 1; }, "unseen"},
@@ -76,9 +72,10 @@ void named() {
         EXPECT(!e.empty() && e.find(k.why) != std::string::npos, "%s: %s", k.what, e.empty() ? "accepted" : e.c_str());
         std::printf("%-36s %s\n", k.what, e.c_str());
     }
-    for (int cls : {1, 2, 3, 4}) {                  // the footprint splat shows ground, and the steps in it
-        auto f = build(); f.plane(7)[W] = 0; f.plane(1)[W] = uint8_t(cls);
-        const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "class %d from the splat: %s", cls, e.c_str());
+    for (int cls : {0, 1, 2, 3, 4, 5, 9, 13, 14, 200}) {    // POINTS 0. A splat shows ground and its steps only, but no
+        auto f = build(); f.plane(7)[W] = 0; f.plane(1)[W] = uint8_t(cls);      // warning is refused for its form (terrain::Map counts it)
+        if (!cls) f.plane(2)[W] = 0;
+        const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "class %d without a direct point: %s", cls, e.c_str());
     }
     { auto f = build(false); const auto e = frame::check_frame(*f.h, f.parts()); EXPECT(e.empty(), "without the layers 14 to 16: %s", e.c_str()); }
     { auto f = build(); frame::View v; EXPECT(!frame::make_view(*f.h, {}, v).empty(), "no chunk: accepted"); }

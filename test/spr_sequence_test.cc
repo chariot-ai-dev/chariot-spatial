@@ -522,6 +522,7 @@ private:
                     else if (r < 0.052) { o = hazard(2 + pick(2)); o.points = 0; }      // a step between such footprints
                     else if (r < 0.0525) { o.points = 0; o.band = 3; }
                     else if (r < 0.054) o.band = 8;     // points overhead only
+                    else if (r < 0.0545) { o = pick(4) ? hazard(5 + pick(12)) : unresolved(); o.points = 0; }     // no splat shows that
                     else if (r < 0.058) o.conf = 0;
                 }
                 if (hilly_ && o.elev != NOEL) {

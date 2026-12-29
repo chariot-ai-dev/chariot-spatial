@@ -99,14 +99,24 @@ void provenance() {
             SHOWS(s.at({}, base + 0.9), A, 1);
         }
     });
-    {   // the checker refuses an obstacle without a direct point; the memory alone still believes the warning
-        Direct a, b; Sys &s = a, &u = b; history(s); history(u);
-        for (int cls : {5, 9}) {
-            Obs o = hazard(cls); o.points = 0;
-            s.put(one(AX, AY, o), {}, 0.8 + 0.1 * (cls == 9)); SHOWS(s.at({}, 0.9), A, cls);
-        }
-        Obs o = unresolved(); o.points = 0;
-        u.put(one(AX, AY, o), {}, 0.8); SHOWS(u.at({}, 0.8), A, 0);
+    for (int cls : {5, 9, 14}) both("an obstacle with POINTS 0 over direct floor", [cls](Sys& s) {
+        const int shown = cls == 14 ? 13 : cls;     // a class of a later schema
+        history(s);
+        Obs o = hazard(cls), splat = ground(); o.points = splat.points = 0;
+        s.put(strip().set(A, o), {}, 0.8); SHOWS(s.at({}, 0.8), A, shown); SHOWS(s.at({}, 0.8), A + 2, 1);   // the rest of the frame counts
+        for (int k = 9; k < 15; ++k) s.put(one(AX, AY, splat), {}, 0.1 * k);
+        SHOWS(s.at({}, 1.4), A, shown);
+        for (int k = 15; k < 18; ++k) s.put(strip(), {}, 0.1 * k);
+        SHOWS(s.at({}, 1.7), A, 1);
+        Obs open = unresolved(); open.points = 0;
+        s.put(strip().set(A, open), {}, 1.8); SHOWS(s.at({}, 1.8), A, 0);
+    });
+    {   // the breach is counted, once a frame that was taken; a splat of ground is none
+        Chain c;
+        Obs o = hazard(5), splat = ground(), step = hazard(2); o.points = splat.points = step.points = 0;
+        CHECK(c.send(strip(), {}, 0) && c.send(one(AX, AY, splat).put(1.15, AY, step), {}, 0.1) && c.map.unsupported() == 0);
+        CHECK(c.send(one(AX, AY, o).put(1.15, AY, o), {}, 0.2) && c.map.unsupported() == 1);
+        CHECK(!c.send(one(AX, AY, o), {30, 0, 0}, 0.3) && c.map.unsupported() == 1);
     }
     both("the height of a splat makes no step", [](Sys& s) {
         Obs o = ground(); o.points = 0; o.band = 3; o.elev = 50;    // it warns, and its height is nobody's measurement
@@ -534,6 +544,43 @@ void recovery() {
     }
 }
 
+// What a consumer sees while every frame is refused (terrain/README.md, The integration): the last map, older by the time
+// that passed, and how many were refused since. The evidence goes when its time is over.
+void refusals() {
+    Chain c;
+    const auto at = [&](double time) { return c.map.memory().publish({}, 0, 0, Chain::on_map_clock(time)); };
+    for (int k = 0; k < 8; ++k) CHECK(c.send(strip().put(3.05, AY, hazard(9)).put(4.05, AY, hazard(5)), {}, 0.1 * k));
+    const size_t P = idx(3.05, AY), W = idx(4.05, AY);
+    const double last = Chain::on_map_clock(0.7);
+    CHECK(c.map.refused() == 0 && std::fabs(c.map.last_taken() - last) < 1e-6);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (int n = 1; n <= 210; ++n) {
+        const double time = 0.7 + 0.1 * n;
+        if (n % 2) CHECK(!c.send(strip(), {nan, 0, 0}, time));      // no pose
+        else {                                                      // a packet that check_frame refuses
+            ff::Frame f = packet(strip(), ++c.seq, Chain::ns(time), c.now += 10 * MS);
+            f.plane(7)[A + 40 * 160] = 1;                           // points on an unseen cell
+            c.map.on_header(*f.h); c.map.on_chunk(0, f.ref());
+            c.map.pump(c.now, [](const ::ara::spr::frame::Header&, t::Pose&) { return true; });
+        }
+        CHECKF(c.map.refused() == uint64_t(n), "%d refused, counted %llu", n, (unsigned long long)c.map.refused());
+        CHECK(std::fabs(c.map.last_taken() - last) < 1e-6);
+        if (n == 1 || n == 19 || n == 199) {
+            const auto o = at(time);
+            SHOWS(o, A, 1); SHOWS(o, W, 5); CHECKF(o.age[A] == n && o.age[W] == n, "age %d after %d", o.age[A], n);
+            SHOWS(o, P, n < 20 ? 9 : 0);
+        }
+        if (n == 21) SHOWS(at(time), P, 0);                         // 2 s
+        if (n == 201 || n == 210) {                                 // 20 s: nothing is left
+            const auto o = at(time);
+            CHECK(std::all_of(o.cls.begin(), o.cls.end(), [](uint8_t v) { return v == 0; }));
+        }
+    }
+    CHECK(c.map.refused() == 210);
+    c.map.clear(); CHECK(c.map.refused() == 0 && std::isnan(c.map.last_taken()));
+    CHECK(c.send(strip(), {}, 22) && c.map.refused() == 0);
+}
+
 // What the map tolerates of the localisation, and what it does not (terrain/README.md, Limits). The chair stands still at
 // zero; the reported pose has moved by e since the wall was seen. The wall fills the cell at A.
 void registration() {
@@ -616,6 +663,7 @@ int main() {
     the_edge();
     scores_and_steps();
     transactions();
+    refusals();
     registration();
     recovery();
     declared_reset();
