@@ -17,8 +17,9 @@ N[np.abs(N) < 1e-12] = 0.0
 BIG = 1e6
 CHI2_95 = 5.991
 # Errors that stay the same through a pass: one standard deviation of each. An INPUT: whoever calibrates the chair states it.
-# heading: drift per metre; mount_yaw, mount_xy: of each camera on its own; pitch: of all cameras together; time: images older than their pose.
-NO_BUDGET = dict(heading=0.0, mount_yaw=0.0, mount_xy=0.0, pitch=0.0, time=0.0)
+# heading: drift per metre; mount_yaw, mount_xy, roll: of each camera on its own (roll about its optical axis); pitch, yaw_all: of all cameras together;
+# time: images older than their pose.
+NO_BUDGET = dict(heading=0.0, mount_yaw=0.0, mount_xy=0.0, pitch=0.0, time=0.0, roll=0.0, yaw_all=0.0)
 
 DEFAULT = dict(
     mask_px=0.7,            # noise of a mask: shift per axis, and growth, each
@@ -282,41 +283,48 @@ def drift(poses, ref):
 
 
 def _moves(obs, poses, ref, budget):
-    """each constant error at one standard deviation, as small motions of the cameras: list of (shift M x 3, turn M, lean M)"""
+    """each constant error at one standard deviation, as small motions of the cameras: list of (shift M x 3, turn M, lean M, roll M)"""
     fr, cam = np.array([x["frame"] for x in obs]), np.array([x["cam"] for x in obs])
     P, o3 = np.asarray(poses, float), np.zeros(len(obs))
     arm = np.array([x["pos"][:2] - x["chair"] for x in obs])
     out = []
 
     def motion(d):                                                         # d: x, y, yaw of the chair per mask
-        out.append((np.column_stack([d[:, 0] - d[:, 2] * arm[:, 1], d[:, 1] + d[:, 2] * arm[:, 0], o3]), d[:, 2], o3))
+        out.append((np.column_stack([d[:, 0] - d[:, 2] * arm[:, 1], d[:, 1] + d[:, 2] * arm[:, 0], o3]), d[:, 2], o3, o3))
     if budget["heading"] and len(P) > 1:
         motion(drift(P, ref)[fr] * budget["heading"])
     if budget["time"] and len(P) > 1:
         motion(np.gradient(P, axis=0)[fr] * budget["fps"] * budget["time"])
     if budget["pitch"]:
-        out.append((np.zeros((len(obs), 3)), o3, o3 + budget["pitch"]))
+        out.append((np.zeros((len(obs), 3)), o3, o3 + budget["pitch"], o3))
+    if budget["yaw_all"]:
+        out.append((np.zeros((len(obs), 3)), o3 + budget["yaw_all"], o3, o3))
     for c in np.unique(cam):
         on = (cam == c) * 1.0
         if budget["mount_yaw"]:
-            out.append((np.zeros((len(obs), 3)), on * budget["mount_yaw"], o3))
+            out.append((np.zeros((len(obs), 3)), on * budget["mount_yaw"], o3, o3))
+        if budget["roll"]:
+            out.append((np.zeros((len(obs), 3)), o3, o3, on * budget["roll"]))
         if budget["mount_xy"]:
             a, k = P[fr, 2], budget["mount_xy"] / math.sqrt(2) * on
-            out.append((np.column_stack([k * np.cos(a), k * np.sin(a), o3]), o3, o3))
-            out.append((np.column_stack([-k * np.sin(a), k * np.cos(a), o3]), o3, o3))
+            out.append((np.column_stack([k * np.cos(a), k * np.sin(a), o3]), o3, o3, o3))
+            out.append((np.column_stack([-k * np.sin(a), k * np.cos(a), o3]), o3, o3, o3))
     return out
 
 
 def _moved(pos, R, move, e=1.0):
-    """cameras after a small motion: shift, turn about the vertical, lean about their own left axis"""
-    d, a, b = move[0] * e, move[1] * e, move[2] * e
+    """cameras after a small motion: shift, turn about the vertical, lean about their own left axis, roll about their own forward axis"""
+    d, a, b, r = (m * e for m in move)
     T = np.zeros((len(a), 3, 3))
     T[:, 0, 0] = T[:, 1, 1] = np.cos(a)
     T[:, 1, 0], T[:, 0, 1], T[:, 2, 2] = np.sin(a), -np.sin(a), 1
     L = np.zeros((len(b), 3, 3))
     L[:, 0, 0] = L[:, 2, 2] = np.cos(b)
     L[:, 2, 0], L[:, 0, 2], L[:, 1, 1] = np.sin(b), -np.sin(b), 1
-    return pos + d, T @ R @ L
+    Q = np.zeros((len(r), 3, 3))
+    Q[:, 1, 1] = Q[:, 2, 2] = np.cos(r)
+    Q[:, 2, 1], Q[:, 1, 2], Q[:, 0, 0] = np.sin(r), -np.sin(r), 1
+    return pos + d, T @ R @ L @ Q
 
 
 def constant_errors(b, poses, ref, budget):
@@ -340,34 +348,17 @@ def distance(b, p):
 
 
 def near_surface(b, contact, p, poses, ref, budget=NO_BUDGET, k=1.0):
-    """The distance from the point p to the object that is safe to use, for a chair at the pose number ref.
-    fit, contact: the two separate answers; sd, sd_contact: their standard deviations, the budget included;
-    near: the nearer of the contact and of the fit less k standard deviations of its constant errors; differ: they contradict each other."""
+    """The distance from the point p to the object, for a chair at the pose number ref.
+    near: THE distance to use: the nearer of the ground contact and of the fit less k standard deviations of its constant errors.
+    fit_not_for_clearance, fit_sd: the fit alone and its standard deviation, the budget included; contact: the ground contact alone, or None."""
     d0 = distance(b, p)
     g = np.zeros(7)
     for i, (n, e) in enumerate((("x", 0.01), ("y", 0.01), ("yaw", 0.01), ("l", 0.01 * b["l"]), ("w", 0.01 * b["w"]))):
         g[i] = (distance(dict(b, **{n: b[n] + e}), p) - distance(dict(b, **{n: b[n] - e}), p)) / 0.02
     lasting = float(np.linalg.norm(g @ constant_errors(b, poses, ref, budget)))
-    out = dict(fit=d0, sd=math.sqrt(lasting ** 2 + float(g @ b["cov"] @ g)), lasting=lasting, contact=None, sd_contact=None, differ=False, near=max(0.0, d0 - k * lasting))
-    if contact is None:
-        return out
-    d1 = distance(contact, p)
-    obs = [x for x in b["lin"][0] if len(x["ground"])]
-    var = 0.05 ** 2
-    if obs:
-        pos, R = np.array([x["pos"] for x in obs]), np.array([x["R"] for x in obs])
-        a = np.array([np.median(x["ground"], 0) for x in obs])
-        u = np.array([contact["x"], contact["y"]]) - p
-        u = u / max(np.hypot(*u), 1e-6)
-        ray = np.column_stack([a, np.zeros(len(a))]) - pos
-        for mv in _moves(obs, poses, ref, budget):
-            q, S = _moved(pos, R, mv, 0.1)
-            r = np.einsum("mij,mj->mi", S, np.einsum("mji,mj->mi", R, ray))
-            hit = q[:, :2] + r[:, :2] * (q[:, 2] / np.maximum(-r[:, 2], 0.02))[:, None]
-            var += float(np.median((hit - a) @ u) / 0.1) ** 2
-    out.update(contact=d1, sd_contact=math.sqrt(var), near=min(out["near"], d1))
-    out["differ"] = abs(d0 - d1 - 0.09) > 0.10 + 2.0 * math.hypot(out["sd"], out["sd_contact"])
-    return out
+    d1 = distance(contact, p) if contact is not None else None
+    near = max(0.0, d0 - k * lasting)
+    return dict(near=near if d1 is None else min(near, d1), fit_not_for_clearance=d0, fit_sd=math.sqrt(lasting ** 2 + float(g @ b["cov"] @ g)), contact=d1)
 
 
 class Tracker:

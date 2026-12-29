@@ -129,7 +129,7 @@ class Tracks(unittest.TestCase):
 
 
 class ConstantErrors(unittest.TestCase):
-    BUDGET = dict(heading=math.radians(1) / 5, mount_yaw=math.radians(1), mount_xy=0.02, pitch=math.radians(1), time=0.05, fps=5.0)
+    BUDGET = dict(heading=math.radians(1) / 5, mount_yaw=math.radians(1), mount_xy=0.02, pitch=math.radians(1), time=0.05, roll=math.radians(1), yaw_all=math.radians(1), fps=5.0)
 
     def test_drift_as_seen_from_now(self):
         P = np.column_stack([np.arange(11) * 0.2, np.zeros(11), np.zeros(11)])
@@ -163,10 +163,34 @@ class ConstantErrors(unittest.TestCase):
         T, (b,) = drive([box(0.0, 2.5, 0.0, 0.5, 0.4)], np.arange(-2, 2.1, 0.2))
         a = F.near_surface(b, b["contact"], [0, 0], T.poses, 10)
         c = F.near_surface(b, b["contact"], [0, 0], T.poses, 10, self.BUDGET)
-        self.assertEqual(a["near"], min(a["fit"], a["contact"]))
-        self.assertAlmostEqual(c["near"], min(c["fit"] - c["lasting"], c["contact"]))
-        self.assertGreater(c["sd"], a["sd"])
-        self.assertAlmostEqual(a["fit"], 2.3, delta=0.05)
+        self.assertEqual(a["near"], min(a["fit_not_for_clearance"], a["contact"]))
+        self.assertLessEqual(c["near"], a["near"])
+        self.assertGreater(c["fit_sd"], a["fit_sd"])
+        self.assertAlmostEqual(a["fit_not_for_clearance"], 2.3, delta=0.05)
+        self.assertLess(F.near_surface(b, None, [0, 0], T.poses, 10, self.BUDGET)["near"], a["fit_not_for_clearance"])
+
+    def check(self, key, e, turned, q, xs, atol):
+        """the box refitted through wrong cameras against the predicted move"""
+        v = view()
+        T = [F.Tracker([v]), F.Tracker([dict(v, **turned(v, e))])]
+        for x in xs:
+            ms = F.outlines(mask(q, v, (x, 0, 0)), v)
+            for t in T:
+                t.step([ms], (x, 0.0, 0.0))
+        a, b = (t.finish()[0] for t in T)
+        G = F.constant_errors(a, T[0].poses, len(xs) // 2, dict(F.NO_BUDGET, fps=5.0, **{key: e}))
+        np.testing.assert_allclose(G[:2, 0], [b["x"] - a["x"], b["y"] - a["y"]], atol=atol)
+        return G
+
+    def test_roll_and_common_yaw_move_the_box_as_predicted(self):
+        def roll(v, e):
+            return dict(R=v["R"] @ np.array([[1, 0, 0], [0, math.cos(e), -math.sin(e)], [0, math.sin(e), math.cos(e)]]))
+
+        def yaw(v, e):
+            return dict(R=np.array([[math.cos(e), -math.sin(e), 0], [math.sin(e), math.cos(e), 0], [0, 0, 1]]) @ v["R"])
+        q = box(0.3, 2.5, 0.4)
+        self.check("roll", math.radians(0.5), roll, q, np.arange(-1.0, 2.1, 0.2), 0.015)
+        self.check("yaw_all", math.radians(0.5), yaw, q, np.arange(-2, 2.1, 0.2), 0.01)
 
 
 if __name__ == "__main__":
