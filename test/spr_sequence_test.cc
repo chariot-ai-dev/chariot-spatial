@@ -8,7 +8,8 @@
 //       kind, is not floor, and says nothing milder than that kind, unless ground was seen on that very point as often
 //       as the rule asks: 3 times after one sight, 5 after more. At any pose, and at a time after the last frame.
 //   (b) After a bad frame the pairer and the memory take a sound one again after refusing at most 5 at 10 Hz, 2 more after
-//       a gap or when the bad one was the first. Only such a first one is given up for a new epoch.
+//       a gap or when the bad one was the first. A new epoch starts only after such a first
+//       one, or when the random faults happen to give three frames of another source in a row, and on the way back.
 // And the map does not stay full: when everything is gone and floor is seen, the floor comes back.
 //
 //   spr_sequence_test [sequences [first seed]]     default 40 from 1
@@ -165,7 +166,7 @@ private:
         }
         restamp(f, uint64_t(k) + 1, time_, now_ - 20 * MS);
         t::Pose pose = pose_;
-        bool bad = false;
+        bool bad = false, other = false;
         if (!calm_ && chance(0.2)) {
             bad = true;
             switch (pick(12)) {
@@ -174,7 +175,7 @@ private:
                 case 2: f.h->stamp_ns = f.ch().stamp_ns = 0; break;
                 case 3: f.h->stamp_ns = f.ch().stamp_ns = time_ + uint64_t(1 + pick(400)) * MS; break;   // not to be told from a sound one
                 case 4: f.h->stamp_ns = f.ch().stamp_ns = uint64_t(g_()) << 32 | g_(); break;
-                case 5: f.h->source = system_spr_SprSource(1); break;
+                case 5: f.h->source = system_spr_SprSource(1); other = true; break;
                 case 6: f.h->grid.resolution_m = f.ch().resolution_m = 0.2f; break;
                 case 7: f.h->layers[pick(12)].size_bytes += 64; break;
                 case 8: f.h->pub_ns = f.ch().pub_ns = ~0ull; break;
@@ -186,6 +187,7 @@ private:
         const bool lost = !calm_ && chance(0.1);
         const int half = pick(3);                         // of a lost frame nothing, the header or the chunk arrives
         bool taken = false;
+        if (!lost) foreign_ = other ? foreign_ + 1 : bad ? foreign_ : 0;
         held_.push_back(std::move(f));                    // a lone chunk waits in the pairer for a second
         if (held_.size() > 15) held_.pop_front();
         if (!lost || half == 1) pairer_.on_header(*held_.back().h);
@@ -213,7 +215,7 @@ private:
         n_.bad += bad; n_.dropped += lost; n_.taken += taken;
         if (bad) { since_ = 0; allowed_ = std::max(allowed_, 5); }
         if (gap_ || lost || (bad && !any_)) { since_ = 0; allowed_ = 7; }
-        if (taken) { tainted_ = bad && (!any_ || tainted_); any_ = true; }
+        if (taken) { tainted_ = bad && (!any_ || tainted_ || foreign_ >= t::Memory::kConfirm); any_ = true; }
         if (!bad && !lost) {
             since_ = taken ? 0 : since_ + 1;
             n_.worst = std::max(n_.worst, since_);
@@ -224,7 +226,7 @@ private:
     }
 
     void start_over() {
-        fail(!any_ || tainted_, "started over", 0, 0);
+        fail(!any_ || tainted_ || foreign_ >= t::Memory::kConfirm, "started over", foreign_, 0);
         mem_.reset();
         marks_.clear();
     }
@@ -288,8 +290,8 @@ private:
     t::Pose pose_, used_;                                 // the chair's, and the last one the memory took
     double vx_ = 0, vy_ = 0, w_ = 0, last_ = 0;
     uint64_t time_ = 1000 * MS, now_ = 77000000 * MS;
-    int k_ = 0, since_ = 0, allowed_ = 0;
-    bool calm_ = false, gap_ = false, any_ = false, tainted_ = false;         // tainted: all it has is one bad first frame
+    int k_ = 0, since_ = 0, allowed_ = 0, foreign_ = 0;           // foreign: frames of another source since a sound one
+    bool calm_ = false, gap_ = false, any_ = false, tainted_ = false;         // tainted: all the memory has is of bad frames
 };
 
 }  // namespace
