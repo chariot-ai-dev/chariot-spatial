@@ -476,8 +476,9 @@ GroundMap::Added GroundMap::add(const NetView& v, const PoseHistory& h) {
                 if (use > uint8_t(Use::bike_lane_green)) use = uint8_t(Use::other_ground);
                 if (!m.ground_ms || now - m.ground_ms > 50u * (kNever - 1)) { m.looks = 0; m.open = m.begun = 0; m.other = 0; m.use = 0; }       // forgotten
                 m.open |= said;
-                // a view to the side closes, it never opens: what it calls sidewalk stays what it was
-                if (!straight && use == uint8_t(Use::sidewalk) && !m.open) use = m.looks && m.use != use ? m.use : 0;
+                // a view to the side closes, it never opens: what it calls sidewalk stays what it was, also a place of which one straight look has said so and the
+                // second is still to come: that it agrees is no reason to begin anew
+                if (!straight && use == uint8_t(Use::sidewalk) && !m.open) use = m.looks ? m.use : 0;
                 if (use == m.use) { if (m.looks < 2) ++m.looks; }
                 else if (m.by == kSeen && m.looks >= 2 && now - m.ground_ms <= s_.use_ms && !(m.other == use + 1 && uint16_t(now - m.other_ms) <= s_.use_ms)) {
                     m.other = uint8_t(use + 1); m.other_ms = uint16_t(now);      // one look against several: remembered, not yet believed

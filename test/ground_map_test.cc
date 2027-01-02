@@ -450,6 +450,10 @@ int main() {
         m.add(at(w, 1.8, 4).view(), h); CHECK(spot(m) == Use::sidewalk);                  // it may say so too
         m.add(at(r, 1.9, 4).view(), h); m.add(at(r, 2.0, 4).view(), h); CHECK(spot(m) == Use::road);
         for (double t = 2.1; t < 2.6; t += 0.1) m.add(at(w, t, 4).view(), h); CHECK(spot(m) != Use::sidewalk);
+        // the two in turn, as they come: one that agrees does not put off the second straight look, nor is it one
+        GroundMap a(alone); a.add(at(w, 0.1, 0).view(), h); for (double t = 0.15; t < 1; t += 0.1) { a.add(at(w, t, 4).view(), h); CHECK(spot(a) != Use::sidewalk); }
+        GroundMap b(alone); for (double t = 0.1; t < 0.45; t += 0.1) { CHECK(spot(b) != Use::sidewalk); b.add(at(w, t, 0).view(), h); b.add(at(w, t + 0.03, 4).view(), h); } CHECK(spot(b) == Use::sidewalk);
+        GroundMap d(alone); d.add(at(w, 0.1, 0).view(), h); for (double t = 0.2; t < 0.45; t += 0.1) d.add(at(r, t, 4).view(), h); d.add(at(w, 0.5, 0).view(), h); CHECK(spot(d) != Use::sidewalk);      // one that says road does
         const Motion fast{1.5, 0, {0, 0, 0}}; const PoseHistory f = history(fast, 1); GroundMap n(alone), o(alone);
         set(n, f, w, fast, 0.1); set(o, f, w, fast, 0.1); set(n, f, w, fast, 0.17); CHECK(spot(n) != Use::sidewalk); set(o, f, w, fast, 0.27); CHECK(spot(o) == Use::sidewalk);
     }
