@@ -1,0 +1,30 @@
+# Where the chair was, what is on the ground round it, and whether it is looked at often enough. Plain C++, no transport.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "pose_history",
+    hdrs = ["pose_history.hh"],
+    srcs = ["pose_history.cc"],
+    include_prefix = "ground",
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
+    deps = ["@chariot_contracts//include/chair"],
+)
+
+cc_library(
+    name = "ground_map",
+    hdrs = ["ground_map.hh", "net_view.hh", "sector_watch.hh"],
+    srcs = ["ground_map.cc", "sector_watch.cc"],
+    include_prefix = "ground",
+    copts = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"],
+    deps = [":pose_history"],
+)
+
+# The map's cells between processes: POSIX shared memory, no broker. For nodes, not for cores.
+cc_library(
+    name = "map_shelf",
+    hdrs = ["map_shelf.hh"],
+    include_prefix = "ground",
+    linkopts = ["-lrt"],
+)

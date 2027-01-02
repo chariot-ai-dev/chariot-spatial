@@ -1,5 +1,5 @@
 # Unit and contract tests of the spatial libraries.
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 
 COPTS = ["-std=c++17"]
 
@@ -54,3 +54,10 @@ cc_test(
     copts = COPTS + ["-Wall", "-Wextra"],
     deps = ["//spr:spr_frame", "//spr:spr_grid"],
 )
+
+# The ground map: a known motion, a drawn world seen through the cameras' geometry, and the age of the pictures.
+cc_test(name = "pose_history_test", srcs = ["pose_history_test.cc"], copts = COPTS + ["-Wall", "-Wextra"], deps = ["//ground:pose_history"])
+cc_test(name = "ground_map_test", srcs = ["ground_map_test.cc", "drawn_views.hh"], copts = COPTS + ["-Wall", "-Wextra", "-O2"], deps = ["//ground:ground_map"])
+cc_test(name = "sector_watch_test", srcs = ["sector_watch_test.cc"], copts = COPTS + ["-Wall", "-Wextra"], deps = ["//ground:ground_map"])
+cc_test(name = "map_shelf_test", srcs = ["map_shelf_test.cc"], copts = COPTS + ["-Wall", "-Wextra"], linkopts = ["-lpthread"], deps = ["//ground:map_shelf"])
+cc_binary(name = "map_bench", srcs = ["map_bench.cc", "drawn_views.hh"], copts = COPTS + ["-Wall", "-Wextra", "-O2"], deps = ["//ground:ground_map"])  # CPU time and memory, for the target

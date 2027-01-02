@@ -1,0 +1,58 @@
+# Persons and other things that move, as one list for all cameras (CH-DES-008, "Persons"). Plain C++, no transport.
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+COPTS = ["-std=c++17", "-Wall", "-Wextra", "-fPIC"]
+
+cc_library(
+    name = "tracker",
+    srcs = ["course.cc", "grouping.cc", "person_error.cc", "tracker.cc"],
+    hdrs = ["course.hh", "grouping.hh", "person_error.hh", "tracker.hh"],
+    include_prefix = "tracks",
+    copts = COPTS,
+    deps = [
+        "//ground:ground_map",  # net_view.hh
+        "//ground:pose_history",
+        "@chariot_contracts//include/chair",
+    ],
+)
+
+cc_library(
+    name = "stereo",
+    srcs = ["stereo.cc"],
+    hdrs = ["stereo.hh"],
+    include_prefix = "tracks",
+    copts = COPTS,
+    deps = [":tracker"],
+)
+
+[
+    cc_test(
+        name = name,
+        size = "medium",
+        timeout = "eternal",  # seconds on a free machine, minutes on a loaded one
+        srcs = ["test/" + name + ".cc", "test/pictures.hh", "test/world.hh"],
+        includes = ["test"],
+        args = args,
+        copts = COPTS + ["-O2"],
+        data = data,
+        deps = [":stereo", ":tracker"],
+    )
+    for name, args, data in [
+        ("course_test", ["$(rootpath test/course_reference.txt)"], ["test/course_reference.txt"]),
+        ("person_error_test", [], []),
+        ("tracker_test", [], []),
+        ("stereo_test", ["12"], []),
+        ("motion_test", ["3"], []),  # experiment E1; more seeds by hand
+        ("people_test", ["3"], []),  # experiment E3
+    ]
+]
+
+cc_binary(
+    name = "step_bench",  # CPU time of a whole step, for the target
+    srcs = ["test/step_bench.cc", "test/world.hh"],
+    includes = ["test"],
+    copts = COPTS + ["-O2"],
+    deps = [":tracker"],
+)
