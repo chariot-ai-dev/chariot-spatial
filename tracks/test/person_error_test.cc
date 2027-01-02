@@ -14,7 +14,9 @@ int main() {
     const std::string good = "# a comment\nperson_error 1\nsigma 1 0.4   # near\nsigma 3 0.2\n\nlikeness 0.5\ndrawn 99 0 0.1\n";
     const PersonError e = read(good);
     CHECK(e.reserve == 0 && PersonError{}.reserve > 0);      // only an unmeasured network is given a reserve
-    CHECK(why.empty() && e.n == 2 && e.likeness == 0.5 && std::fabs(e.repeat() - 3) < 1e-12);
+    CHECK(why.empty() && e.n == 2 && e.likeness == 0.5 && e.repeat() > 0.51 && e.repeat() < 0.55);      // what stays with the person is not counted here
+    PersonError much = e; much.likeness = 0.8; PersonError most = e; most.likeness = 0.98;
+    CHECK(much.repeat() > 2 && much.repeat() < 2.3 && most.repeat() > 20);
     CHECK(std::fabs(e.sigma_rel(2) - 0.3f) < 1e-6f && e.sigma_rel(0.2f) == 0.4f && e.sigma_rel(50) == 0.2f && e.sigma_rel(std::numeric_limits<float>::quiet_NaN()) == 0.4f);
 
     CHECK(same(tracks::read_person_error(nullptr, why), wide) && !why.empty());

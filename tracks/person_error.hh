@@ -9,6 +9,7 @@
 //   drawn D MEDIAN HALF        any number: for the drawn world of the tests only. Up to D metres the distance is wrong by
 //                              MEDIAN in the middle and half of the errors lie within HALF of that, both as a part
 #pragma once
+#include <algorithm>
 #include <string>
 
 namespace tracks {
@@ -29,7 +30,12 @@ struct PersonError {
         return sigma[n - 1];
     }
     // so many pictures in a row count as one
-    double repeat() const { return (1 + likeness) / (1 - likeness); }
+    // What belongs to the person (stays, of sigma) makes pictures alike, too, and the tracker keeps it apart: only the rest counts here.
+    static constexpr double stays = 0.7;
+    double repeat() const {
+        const double rest = 1 - stays * stays, c = std::max(0.0, (likeness - stays * stays) / rest);
+        return rest * (1 + c) / (1 - c);
+    }
 };
 
 // The file's values. Missing, or anything in it that is not as above: the values of PersonError{}, never a part of the

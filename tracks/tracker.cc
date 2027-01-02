@@ -83,6 +83,7 @@ struct Seen {
     double r[kSources] = {0, 0, 0}, vr[kSources] = {0, 0, 0};      // distances; 0: none
     double lo = 0, hi = 0;                                 // the middle is not nearer and not farther than this; hi 0: no such bounds
     double rim = 0, side = 0;                              // the picture's side cuts it: the edge that is seen, and on which side of it (+1 left) the middle lies
+    bool cut = false;                                      // by one side of the picture
     bool first = true;                                     // of its moment: what the course filter takes
 };
 
@@ -103,7 +104,7 @@ struct Record { Seen z; Full s; };                         // s: after z
 // views, and for the network most of its error, which belongs to the person.
 double floor_of(int source, const Seen& z, const PersonError& net) {
     const double r = z.r[source];
-    const double s = source == kFoot ? std::max(z.edge, 0.04 + 0.006 * r * r) : source == kStereo ? 0.04 + 0.004 * r * r : 0.7 * double(net.sigma_rel(float(r))) * r;
+    const double s = source == kFoot ? std::max(z.edge, 0.04 + 0.006 * r * r) : source == kStereo ? 0.04 + 0.004 * r * r : PersonError::stays * double(net.sigma_rel(float(r))) * r;
     return s * s;
 }
 
@@ -119,6 +120,16 @@ void place(const Seen& z, double r, double vr, double sway, double& x, double& y
     const double c = std::cos(z.b), s = std::sin(z.b), vt = z.vb * r * r + sway * sway;
     x = z.ox + r * c; y = z.oy + r * s;
     R[0] = vr * c * c + vt * s * s; R[1] = (vr - vt) * c * s; R[2] = vr * s * s + vt * c * c;
+}
+
+// A normal distribution cut off at a and b (in sigmas): what share of it was inside, and mean and variance of what is left.
+double inside(double a, double b, double& mean, double& var) {
+    a = std::max(a, -8.0); b = std::min(b, 8.0);
+    const double pa = std::exp(-0.5 * a * a) / std::sqrt(2 * chair::kPi), pb = std::exp(-0.5 * b * b) / std::sqrt(2 * chair::kPi);
+    const double in = 0.5 * (std::erf(b / std::sqrt(2.0)) - std::erf(a / std::sqrt(2.0)));
+    if (!(in > 1e-4)) { mean = std::clamp(0.0, std::min(a, b), std::max(a, b)); var = 0.05; return std::max(0.0, in); }
+    mean = (pa - pb) / in; var = std::clamp(1 + (a * pa - b * pb) / in - mean * mean, 0.01, 1.0);
+    return in;
 }
 
 void apply(Full& f, const Seen& z, const TrackerParams& c, bool wheels) {
@@ -150,18 +161,23 @@ void apply(Full& f, const Seen& z, const TrackerParams& c, bool wheels) {
                 const double h = with_r(z, rk, R); ll[k] += correct(f.m.g[k], -y / rk + h * x, x / rk + h * y, turn_to(z, rk, bk, R), v);
             }
     }
-    // Its feet are below the picture: that is a bound and no place. Inside the bounds it says nothing of the distance; outside
-    // of them the track goes to the bound and not further.
+    // Its feet are below the picture: that is a bound and no place. What was believed is cut off there and keeps its width
+    // inside: on the bound itself it would be the farthest it can be. Its speed learns, too: who is inside by now came faster.
     if (z.hi > 0) {
-        blend(f.m, a); polar(a.x, z, r, b, ux, uy);
-        const double to = std::clamp(r, z.lo, z.hi), half = 0.5 * (z.hi - z.lo), most = std::max(0.04 * 0.04, half * half / 3);
-        if (to != r) {
-            const double v = 0.04 * 0.04 + c.sway * c.sway, e = to - r;
-            for (Gauss& g : f.m.g) { g.p[0][0] += e * e * ux * ux; g.p[0][1] += e * e * ux * uy; g.p[1][0] += e * e * ux * uy; g.p[1][1] += e * e * uy * uy; }      // it was wrong by so much
-            for (int k = 0; k < 2; ++k) { double rk, bk, x, y; polar(f.m.g[k].x, z, rk, bk, x, y); ll[k] += correct(f.m.g[k], x, y, to - rk, v); }
-        } else for (Gauss& g : f.m.g) {                    // no less sure than "somewhere between them", and the place stays
-            const double l = ux * ux * g.p[0][0] + 2 * ux * uy * g.p[0][1] + uy * uy * g.p[1][1];
-            if (l > 1.01 * most) correct(g, ux, uy, 0, l * most / (l - most));
+        const double half = 0.5 * (z.hi - z.lo), most = std::max(0.04 * 0.04, half * half / 3), soft = std::hypot(0.04, c.sway);
+        for (int k = 0; k < 2; ++k) {
+            Gauss& g = f.m.g[k];
+            double rk, bk, x, y; polar(g.x, z, rk, bk, x, y);
+            const auto along = [&] { return x * x * g.p[0][0] + 2 * x * y * g.p[0][1] + y * y * g.p[1][1]; };
+            const double e = std::clamp(rk, z.lo, z.hi) - rk;
+            if (e != 0) { g.p[0][0] += e * e * x * x; g.p[0][1] += e * e * x * y; g.p[1][0] += e * e * x * y; g.p[1][1] += e * e * y * y; }      // it was wrong by so much
+            const double l = along() + soft * soft, sd = std::sqrt(l);
+            double mean, var;
+            const double in = inside((z.lo - rk) / sd, (z.hi - rk) / sd, mean, var);
+            ll[k] += std::log(std::max(in, 1e-6));
+            if (in > c.bound_sure || !(var < 0.999)) continue;      // enough of it is inside: the same bound again teaches nothing
+            const double v = l * var / (1 - var);          // the measurement that makes exactly this of it
+            correct(g, x, y, sd * mean * (l + v) / l, v + soft * soft);
         }
         f.floor = std::min(f.floor, most);
     }
@@ -288,8 +304,8 @@ struct Tracker::State {
             Gauss& q = s.m.g[k];
             std::memset(&q, 0, sizeof q);
             q.x[0] = x; q.x[1] = y; q.p[0][0] = R[0]; q.p[0][1] = q.p[1][0] = R[1]; q.p[1][1] = R[2];
-            q.p[2][2] = q.p[3][3] = k ? 0.5 : 1e-4;
-            s.m.mu[k] = 0.5;
+            q.p[2][2] = q.p[3][3] = k ? (z.cut ? p.cut_v * p.cut_v : 0.5) : 1e-4;
+            s.m.mu[k] = z.cut ? (k ? p.cut_walks : 1 - p.cut_walks) : 0.5;
         }
         s.c.start(x, y, 0, 0, wheels, std::sqrt(0.5 * (R[0] + R[2])));
         s.course_t = z.t; s.floor = 4.0;
@@ -481,7 +497,7 @@ void Tracker::look(const meteor::NetView* v, int n, const ground::PoseHistory& p
             const double clock = std::max(0.0f, q.clock_err_ms) * 1e-3;
             Seen& z = f.z;
             if (bound) { z.lo = out; z.hi = hi; }
-            z.t = e.t_ns; z.ox = lens.x; z.oy = lens.y; z.b = to; z.rim = rim; z.side = side;
+            z.t = e.t_ns; z.ox = lens.x; z.oy = lens.y; z.b = to; z.rim = rim; z.side = side; z.cut = e.cut_left != e.cut_right;
             z.vb = double(e.sigma_b) * e.sigma_b + std::pow(clock * q.w, 2);
             const double move = std::pow(clock * q.v, 2);
             if (e.foot > 0) { z.r[kFoot] = e.foot; z.vr[kFoot] = p.repeat_foot * e.foot_sigma * e.foot_sigma + move; if (d.foot <= 0) z.edge = e.foot_sigma; }

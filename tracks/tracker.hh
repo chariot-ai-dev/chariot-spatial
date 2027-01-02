@@ -33,6 +33,10 @@ struct TrackerParams {
     double blind_m = 0.83;             // m from the lens: nearer, little of a person is in the picture. A look whose distance
                                        // is longer than the track's does not push the person away (direction, feet and the
                                        // picture's edge still count), and no empty place is believed
+    double bound_sure = 0.5;           // feet below the picture bound the distance. Is more than this share of what is believed inside
+                                       // the bounds, they say nothing new: asked again and again they would draw everybody nearer
+    double cut_v = 1.0;                // m/s: who comes in at the picture's edge moves against it: speed, one sigma
+    double cut_walks = 0.8;            // and walks, so surely
     double gone_s = 0.6;               // not seen where it should be seen for so long: it is not there
     double hidden_s = 4.0, hidden_sigma = 2.0;     // hidden or outside all views: kept so long, and while it is known so well
     double late_s = 0.5;
